@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "the-round",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "apps/the-round", "start"],
+      "port": 4100
+    }
+  ]
+}

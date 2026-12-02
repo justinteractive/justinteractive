@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>The Round</title>
-<meta name="theme-color" content="#1E2A44" />
+<title>Dog Taxi</title>
+<meta name="theme-color" content="#0f766e" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
@@ -12,88 +12,76 @@
 </head>
 <body>
 
-<div id="app">
+<div id="app" class="layout">
 
-  <!-- ============ Calendar (root) screen ============ -->
-  <section id="calendarScreen" class="screen">
-    <header class="topbar">
-      <div class="topbar-row">
-        <span class="app-name">The Round</span>
-        <button type="button" class="icon-btn" id="manageDogsBtn" aria-label="Manage dogs">🐾</button>
-      </div>
-      <div class="week-nav">
-        <button type="button" class="icon-btn" id="prevWeekBtn" aria-label="Previous week">‹</button>
-        <button type="button" class="week-label" id="weekLabel">This week</button>
-        <button type="button" class="icon-btn" id="nextWeekBtn" aria-label="Next week">›</button>
-      </div>
+  <!-- ============ Side panel ============ -->
+  <aside class="side-panel">
+    <header class="brand">
+      <div class="brand-logo">K9</div>
+      <span class="brand-name">Dog Taxi</span>
     </header>
 
-    <main id="agendaList" class="agenda-list"></main>
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab is-active" role="tab" data-tab="rounds" aria-selected="true">Rounds</button>
+      <button type="button" class="tab" role="tab" data-tab="dogs" aria-selected="false">Dogs</button>
+    </nav>
 
-    <button type="button" id="newRunFab" class="fab" aria-label="New run">+</button>
-  </section>
+    <!-- Rounds tab -->
+    <section id="roundsTab" class="tab-panel">
+      <div class="week">
+        <div class="day-strip">
+          <button type="button" class="chevron-btn" id="prevDayBtn" aria-label="Previous day">
+            <img src="icons/chevron-left.svg" width="24" height="24" alt="" />
+          </button>
+          <div id="dayChips" class="day-chips"></div>
+          <button type="button" class="chevron-btn" id="nextDayBtn" aria-label="Next day">
+            <img src="icons/chevron-right.svg" width="24" height="24" alt="" />
+          </button>
+        </div>
+      </div>
 
-  <!-- ============ Run detail screen ============ -->
-  <section id="runScreen" class="screen" hidden>
-    <header class="topbar">
-      <div class="topbar-row">
-        <button type="button" class="icon-btn" id="runBackBtn" aria-label="Back to calendar">←</button>
-        <button type="button" class="kebab-btn kebab-btn--light" id="runKebabBtn" data-action="kebab-run" aria-label="Run options">⋮</button>
+      <div class="rounds-list">
+        <div class="day-title">
+          <h1 id="dayTitle" class="day-title-text"></h1>
+          <button type="button" class="btn-primary" id="addRoundBtn">
+            <img src="icons/plus.svg" width="16" height="16" alt="" />
+            Add round
+          </button>
+        </div>
+        <div id="roundCards" class="round-cards"></div>
       </div>
-      <div class="run-heading">
-        <input type="text" id="runTitleInput" class="run-title-input" />
-        <input type="date" id="runDateInput" class="run-date-input" />
-      </div>
-    </header>
+    </section>
 
-    <main id="runMain" class="run-main">
-      <ol id="runStopsList" class="dog-list route-list"></ol>
-      <p id="runEmptyState" class="empty-state" hidden>No dogs added yet.</p>
-      <div class="run-actions">
-        <button type="button" id="addDogsBtn" class="secondary-btn" style="width:100%;">+ Add dogs</button>
+    <!-- Dogs tab -->
+    <section id="dogsTab" class="tab-panel" hidden>
+      <div class="dogs-toolbar">
+        <label class="search-field">
+          <img src="icons/search.svg" width="18" height="18" alt="" />
+          <input type="search" id="dogsSearch" placeholder="Search name, address or postcode…" autocomplete="off" />
+        </label>
+        <button type="button" class="btn-primary" id="addDogBtn">
+          <img src="icons/plus.svg" width="16" height="16" alt="" />
+          Add dog
+        </button>
       </div>
-    </main>
-  </section>
+      <label class="archived-toggle">
+        <input type="checkbox" id="showArchived" /> Show archived dogs
+      </label>
+      <ul id="dogsList" class="dog-list dogs-tab-list"></ul>
+    </section>
+  </aside>
 
-  <!-- ============ Add dogs to run screen ============ -->
-  <section id="addDogsScreen" class="screen" hidden>
-    <header class="topbar">
-      <div class="topbar-row">
-        <button type="button" class="icon-btn" id="addDogsBackBtn" aria-label="Done">← Done</button>
-        <span class="screen-title" id="addDogsRunTitle">Add dogs</span>
-      </div>
-      <div class="search-row search-row--dark">
-        <input type="search" id="addDogsSearch" placeholder="Search name, address or postcode…" autocomplete="off" />
-      </div>
-    </header>
-    <main class="agenda-list">
-      <ul id="pickerDogList" class="dog-list"></ul>
-    </main>
-  </section>
-
-  <!-- ============ Manage dogs (global) screen ============ -->
-  <section id="manageDogsScreen" class="screen" hidden>
-    <header class="topbar">
-      <div class="topbar-row">
-        <button type="button" class="icon-btn" id="manageDogsBackBtn" aria-label="Back to calendar">←</button>
-        <span class="screen-title">All dogs</span>
-      </div>
-      <div class="search-row search-row--dark">
-        <input type="search" id="manageDogsSearch" placeholder="Search name, address or postcode…" autocomplete="off" />
-      </div>
-    </header>
-    <main class="agenda-list">
-      <ul id="manageDogList" class="dog-list"></ul>
-    </main>
-    <button type="button" id="addDogFab" class="fab" aria-label="Add dog">+</button>
-  </section>
+  <!-- ============ Map area (placeholder until the real map is built) ============ -->
+  <main class="map-area" aria-label="Map">
+    <p class="map-placeholder">Map coming soon</p>
+  </main>
 
   <!-- Kebab context menu (anchored dynamically) -->
   <div id="contextMenu" class="context-menu" hidden></div>
 
-  <!-- New run sheet -->
-  <div id="newRunOverlay" class="overlay" hidden>
-    <div class="sheet" id="newRunSheet" role="dialog" aria-modal="true"></div>
+  <!-- Round sheet (new / edit) -->
+  <div id="roundOverlay" class="overlay" hidden>
+    <div class="sheet" id="roundSheet" role="dialog" aria-modal="true"></div>
   </div>
 
   <!-- Dog detail sheet -->
