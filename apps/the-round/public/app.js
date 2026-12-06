@@ -11,8 +11,10 @@
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
   ];
-  const STRIP_RADIUS = 2; // day strip shows selected day ± 2 → 5 chips
+  const WORKDAYS = 5; // day strip shows Mon–Fri of the selected day's week
   const PICKER_LIMIT = 50;
+  const DRIVERS = ["Alex", "Justin", "Lisa", "Nigel"];
+  const MAP_HOME = { center: [51.2802, 1.0789], zoom: 12 }; // Canterbury
 
   // -------------------------------------------------------------------
   // DOM refs
@@ -25,7 +27,6 @@
     prevDayBtn: document.getElementById("prevDayBtn"),
     nextDayBtn: document.getElementById("nextDayBtn"),
     dayChips: document.getElementById("dayChips"),
-    dayTitle: document.getElementById("dayTitle"),
     addRoundBtn: document.getElementById("addRoundBtn"),
     roundCards: document.getElementById("roundCards"),
 
@@ -42,6 +43,11 @@
     addOverlay: document.getElementById("addOverlay"),
     addSheet: document.getElementById("addSheet"),
     toast: document.getElementById("toast"),
+
+    map: document.getElementById("map"),
+    placeBanner: document.getElementById("placeBanner"),
+    placeBannerText: document.getElementById("placeBannerText"),
+    placeCancelBtn: document.getElementById("placeCancelBtn"),
   };
 
   // -------------------------------------------------------------------
@@ -51,11 +57,12 @@
     dogs: [],
     runs: [],
     tab: "rounds",
-    selectedDate: startOfDay(new Date()),
+    selectedDate: weekdayOnOrAfter(new Date()),
     expandedRunId: null,
     dogsSearch: "",
     showArchived: false,
     picker: { runId: null, query: "", open: false, activeIndex: 0 },
+    placingDogId: null, // set while "Place on map" waits for a click
   };
 
   // -------------------------------------------------------------------
@@ -64,6 +71,27 @@
   function startOfDay(date) {
     const d = new Date(date);
     d.setHours(0, 0, 0, 0);
+    return d;
+  }
+
+  function mondayOf(date) {
+    const d = startOfDay(date);
+    const day = d.getDay(); // 0 = Sunday
+    d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
+    return d;
+  }
+
+  function isWeekend(date) {
+    const day = date.getDay();
+    return day === 0 || day === 6;
+  }
+
+  // Weekends aren't in the day strip, so Sat/Sun roll forward to Monday.
+  function weekdayOnOrAfter(date) {
+    const d = startOfDay(date);
+    const day = d.getDay();
+    if (day === 6) d.setDate(d.getDate() + 2);
+    if (day === 0) d.setDate(d.getDate() + 1);
     return d;
   }
 
@@ -82,6 +110,11 @@
 
   function fromISODate(iso) {
     return new Date(`${iso}T00:00:00`);
+  }
+
+  // "Wed 2 Dec"
+  function formatShortDate(date) {
+    return `${DAY_SHORT[date.getDay()]} ${date.getDate()} ${MONTH_LONG[date.getMonth()].slice(0, 3)}`;
   }
 
   function formatDayTitle(date) {
@@ -227,6 +260,56 @@
     return `https://www.google.com/maps/dir/?${params.toString()}`;
   }
 
+  // Icons after a dog's name: male/female, then a key if we have a key for
+  // the dog's house.
+  function dogIconsHtml(dog) {
+    return sexIconHtml(dog) + keyIconHtml(dog);
+  }
+
+  function sexIconHtml(dog) {
+    const female = dog.sex === "F";
+    const label = female ? "Female" : "Male";
+    return `<svg class="icon sex-icon ${female ? "is-female" : "is-male"}" width="14" height="14" role="img" aria-label="${label}"><title>${label}</title><use href="#icon-${female ? "venus" : "mars"}" /></svg>`;
+  }
+
+  const SEX_OPTIONS = [["M", "Male"], ["F", "Female"]];
+  const SIZE_OPTIONS = [["S", "Small"], ["M", "Medium"], ["L", "Large"]];
+
+  function sizeLabel(size) {
+    const match = SIZE_OPTIONS.find(([value]) => value === size);
+    return match ? match[1] : size;
+  }
+
+  // shadcn-style single-select toggle group, built on radio inputs.
+  function toggleGroupHtml(name, ariaLabel, options, selected) {
+    return `
+      <div class="toggle-group" role="radiogroup" aria-label="${ariaLabel}">
+        ${options
+          .map(
+            ([value, label]) => `
+          <label class="toggle-group-item">
+            <input type="radio" name="${name}" value="${value}"${selected === value ? " checked" : ""} />
+            <span>${label}</span>
+          </label>`
+          )
+          .join("")}
+      </div>`;
+  }
+
+  function sexToggleHtml(name, sex) {
+    return toggleGroupHtml(name, "Sex", SEX_OPTIONS, sex || "M");
+  }
+
+  function sizeToggleHtml(name, size) {
+    return toggleGroupHtml(name, "Size", SIZE_OPTIONS, size || "M");
+  }
+
+  // Key icon = "we have a key for this dog's house".
+  function keyIconHtml(dog) {
+    if (!dog.hasKey) return "";
+    return `<svg class="icon key-icon" width="14" height="14" role="img" aria-label="We have a key"><title>We have a key</title><use href="#icon-key" /></svg>`;
+  }
+
   function dogAvatarHtml(dog, extraClass) {
     const cls = `dog-avatar${extraClass ? " " + extraClass : ""}`;
     if (dog.photoPath) {
@@ -261,10 +344,37 @@
   }
 
   // -------------------------------------------------------------------
+  // View state in the URL (?tab=dogs&date=2026-12-02&round=<id>) so a
+  // reload, bookmark or shared link reopens the same view. Uses
+  // replaceState so clicking around doesn't fill the back button history.
+  // -------------------------------------------------------------------
+  function restoreViewFromUrl() {
+    const params = new URLSearchParams(location.search);
+    const date = params.get("date");
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && !isNaN(fromISODate(date))) {
+      state.selectedDate = fromISODate(date);
+    }
+    state.expandedRunId = params.get("round") || null;
+    state.tab = params.get("tab") === "dogs" ? "dogs" : "rounds";
+  }
+
+  function syncUrl() {
+    const params = new URLSearchParams();
+    if (state.tab !== "rounds") params.set("tab", state.tab);
+    const iso = toISODate(state.selectedDate);
+    if (iso !== toISODate(new Date())) params.set("date", iso);
+    if (state.expandedRunId) params.set("round", state.expandedRunId);
+    const query = params.toString();
+    const url = location.pathname + (query ? `?${query}` : "");
+    if (url !== location.pathname + location.search) history.replaceState(null, "", url);
+  }
+
+  // -------------------------------------------------------------------
   // Tabs
   // -------------------------------------------------------------------
   function switchTab(tab) {
     state.tab = tab;
+    syncUrl();
     els.tabs.forEach((btn) => {
       const active = btn.dataset.tab === tab;
       btn.classList.toggle("is-active", active);
@@ -274,6 +384,7 @@
     els.dogsTab.hidden = tab !== "dogs";
     if (tab === "dogs") renderDogsList();
     else renderRoundsTab();
+    renderMap();
   }
 
   // -------------------------------------------------------------------
@@ -288,7 +399,6 @@
 
   function renderRoundsTab() {
     renderDayStrip();
-    els.dayTitle.textContent = formatDayTitle(state.selectedDate);
     renderRounds();
   }
 
@@ -296,8 +406,9 @@
     const selectedIso = toISODate(state.selectedDate);
     const datesWithRuns = new Set(state.runs.map((r) => r.date));
     let html = "";
-    for (let offset = -STRIP_RADIUS; offset <= STRIP_RADIUS; offset++) {
-      const day = addDays(state.selectedDate, offset);
+    const monday = mondayOf(state.selectedDate);
+    for (let offset = 0; offset < WORKDAYS; offset++) {
+      const day = addDays(monday, offset);
       const iso = toISODate(day);
       const classes = ["day-chip"];
       if (iso === selectedIso) classes.push("is-selected");
@@ -313,13 +424,11 @@
   }
 
   function renderRounds() {
+    syncUrl();
     const runs = runsForDate(toISODate(state.selectedDate));
-    if (runs.length === 0) {
-      els.roundCards.innerHTML = `<p class="empty-state">No rounds on this day yet.</p>`;
-      return;
-    }
     els.roundCards.innerHTML = runs.map(roundCardHtml).join("");
     if (state.expandedRunId) renderPickerMenu();
+    renderMap();
   }
 
   function roundCardHtml(run) {
@@ -336,7 +445,7 @@
 
     if (!expanded) {
       const summary = dogs.length
-        ? dogs.map((d) => escapeHtml(d.name)).join(" · ")
+        ? dogs.map((d) => `<span class="inline-name">${escapeHtml(d.name)}${dogIconsHtml(d)}</span>`).join(" · ")
         : "No dogs yet";
       return `
         <article class="round-card" data-run-id="${run.id}">
@@ -351,7 +460,7 @@
         <li class="dog-row" data-dog-id="${dog.id}">
           <span class="marker-badge">${index + 1}</span>
           <button type="button" class="dog-main" data-action="open-detail" data-dog-id="${dog.id}">
-            <div class="dog-name">${escapeHtml(dog.name)}</div>
+            <div class="dog-name">${escapeHtml(dog.name)}${dogIconsHtml(dog)}${hasLocation(dog) ? "" : `<span class="no-pin">Not on map</span>`}</div>
             <div class="dog-address">${escapeHtml(fullAddress(dog))}</div>
           </button>
           <button type="button" class="row-icon-btn" data-action="remove-stop" data-dog-id="${dog.id}" aria-label="Remove ${escapeHtml(dog.name)} from round">
@@ -477,7 +586,7 @@
           <li role="option" aria-selected="${i === state.picker.activeIndex}">
             <button type="button" class="dog-picker-option${i === state.picker.activeIndex ? " is-active" : ""}"
               data-action="pick-dog" data-dog-id="${dog.id}" tabindex="-1">
-              <div class="opt-name">${escapeHtml(dog.name)}</div>
+              <div class="opt-name">${escapeHtml(dog.name)}${dogIconsHtml(dog)}</div>
               <div class="opt-address">${escapeHtml(fullAddress(dog))}</div>
             </button>
           </li>`
@@ -622,6 +731,7 @@
       .filter((d) => matchesQuery(d, q))
       .sort(byName);
 
+    renderMap();
     if (dogs.length === 0) {
       els.dogsList.innerHTML = `<li class="empty-state">No dogs match your search.</li>`;
       return;
@@ -636,8 +746,8 @@
             ${dogAvatarHtml(dog)}
             <button type="button" class="dog-main" data-action="open-detail" data-dog-id="${dog.id}">
               <div class="dog-name">
-                ${escapeHtml(dog.name)}
-                <span class="size-badge">${escapeHtml(dog.size)}</span>
+                ${escapeHtml(dog.name)}${dogIconsHtml(dog)}
+                <span class="size-badge" data-tooltip="${escapeHtml(sizeLabel(dog.size))}"><span aria-hidden="true">${escapeHtml(dog.size)}</span><span class="sr-only">Size: ${escapeHtml(sizeLabel(dog.size))}</span></span>
               </div>
               <div class="dog-address">${escapeHtml(fullAddress(dog))}</div>
             </button>
@@ -717,8 +827,13 @@
   // -------------------------------------------------------------------
   function openRoundSheet(runId) {
     const run = runId ? runById(runId) : null;
-    const title = run ? run.title : "";
-    const date = run ? run.date : toISODate(state.selectedDate);
+    const date = run ? run.date : toISODate(weekdayOnOrAfter(state.selectedDate));
+    // Existing rounds may have a free-text name from before the driver list
+    // (e.g. "Justin + Nigel"); keep it as an option so editing doesn't lose it.
+    const current = run ? roundDisplay(run) : { name: "", time: "AM" };
+    const drivers = DRIVERS.slice();
+    if (current.name && !drivers.includes(current.name)) drivers.push(current.name);
+    const time = run ? current.time : "AM";
 
     els.roundSheet.innerHTML = `
       <div class="sheet-header">
@@ -727,13 +842,44 @@
       </div>
       <form id="roundForm">
         <div class="field-group">
-          <label class="field-label" for="roundTitle">Driver and time</label>
-          <input class="field-input" id="roundTitle" placeholder="e.g. Alex AM" value="${escapeHtml(title)}" required />
-          <p class="field-hint">Include AM or PM to tag the round's time.</p>
+          <label class="field-label" for="roundDriver">Driver</label>
+          <div class="select">
+            <select class="field-select" id="roundDriver" required>
+              <option value="" disabled${current.name ? "" : " selected"}>Select a driver</option>
+              ${drivers
+                .map(
+                  (d) =>
+                    `<option value="${escapeHtml(d)}"${d === current.name ? " selected" : ""}>${escapeHtml(d)}</option>`
+                )
+                .join("")}
+            </select>
+            <img src="icons/chevron-down.svg" width="20" height="20" alt="" />
+          </div>
+        </div>
+        <div class="field-row">
+        <div class="field-group field-grow">
+          <label class="field-label" for="roundDateBtn">Date</label>
+          <div class="date-field">
+            <button type="button" class="field-input date-field-btn" id="roundDateBtn">
+              <span id="roundDateText">${formatShortDate(fromISODate(date))}</span>
+            </button>
+            <input class="date-field-native" id="roundDate" type="date" value="${date}" required tabindex="-1" aria-hidden="true" />
+          </div>
         </div>
         <div class="field-group">
-          <label class="field-label" for="roundDate">Date</label>
-          <input class="field-input" id="roundDate" type="date" value="${date}" required />
+          <span class="field-label" id="roundTimeLabel">Time</span>
+          <div class="toggle-group" role="radiogroup" aria-labelledby="roundTimeLabel">
+            ${["AM", "PM"]
+              .map(
+                (t) => `
+              <label class="toggle-group-item">
+                <input type="radio" name="roundTime" value="${t}"${t === time ? " checked" : ""} />
+                <span>${t}</span>
+              </label>`
+              )
+              .join("")}
+          </div>
+        </div>
         </div>
         <div class="sheet-actions">
           <button type="submit" class="btn-primary">${run ? "Save" : "Create round"}</button>
@@ -742,14 +888,44 @@
     `;
 
     els.roundSheet.querySelector("[data-action='close']").addEventListener("click", closeRoundSheet);
+    const dateInput = els.roundSheet.querySelector("#roundDate");
+    els.roundSheet.querySelector("#roundDateBtn").addEventListener("click", () => {
+      if (dateInput.showPicker) dateInput.showPicker();
+      else dateInput.focus();
+    });
+    // Rounds are weekday-only. The native picker can't grey out weekends,
+    // so a weekend pick is rejected and the last valid date restored.
+    let lastValidDate = dateInput.value;
+    dateInput.addEventListener("change", () => {
+      if (!dateInput.value) {
+        dateInput.value = lastValidDate;
+        return;
+      }
+      if (isWeekend(fromISODate(dateInput.value)) && dateInput.value !== (run && run.date)) {
+        toast("Rounds can only be on weekdays");
+        dateInput.value = lastValidDate;
+        return;
+      }
+      lastValidDate = dateInput.value;
+      els.roundSheet.querySelector("#roundDateText").textContent = formatShortDate(fromISODate(dateInput.value));
+    });
     els.roundSheet.querySelector("#roundForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const newTitle = els.roundSheet.querySelector("#roundTitle").value.trim();
+      const driver = els.roundSheet.querySelector("#roundDriver").value;
+      const checked = els.roundSheet.querySelector("input[name='roundTime']:checked");
       const newDate = els.roundSheet.querySelector("#roundDate").value;
-      if (!newTitle || !newDate) {
+      if (!driver || !newDate) {
         toast("Driver and date are required");
         return;
       }
+      // An existing weekend round (from before this rule) may keep its date.
+      if (isWeekend(fromISODate(newDate)) && newDate !== (run && run.date)) {
+        toast("Rounds can only be on weekdays");
+        return;
+      }
+      // The server derives the AM/PM colour from the title, so the title
+      // stays "<driver> <time>".
+      const newTitle = checked ? `${driver} ${checked.value}` : driver;
       try {
         let saved;
         if (run) {
@@ -772,7 +948,7 @@
     });
 
     els.roundOverlay.hidden = false;
-    els.roundSheet.querySelector("#roundTitle").focus();
+    els.roundSheet.querySelector("#roundDriver").focus();
   }
 
   function closeRoundSheet() {
@@ -802,12 +978,19 @@
   }
 
   function renderDetailSheet(dog) {
+    // Keep the scroll position when re-rendering (e.g. after adding a note).
+    const previousBody = els.detailSheet.querySelector(".sheet-body");
+    const scrollTop = previousBody ? previousBody.scrollTop : 0;
+
+    // Pinned layout: header and footer stay put, only the body scrolls.
+    els.detailSheet.classList.add("sheet--pinned");
     els.detailSheet.innerHTML = `
       <div class="sheet-header">
-        <h2 class="sheet-title">${escapeHtml(dog.name)}</h2>
+        <h2 class="sheet-title">${escapeHtml(dog.name)}${dogIconsHtml(dog)}</h2>
         <button type="button" class="sheet-close" data-action="close" aria-label="Close">✕</button>
       </div>
 
+      <div class="sheet-body">
       <div class="photo-upload">
         ${dogAvatarHtml(dog, "photo-preview")}
         <div>
@@ -816,6 +999,14 @@
         </div>
       </div>
 
+      <div class="field-group">
+        <span class="field-label">Sex</span>
+        ${sexToggleHtml("fieldSex", dog.sex)}
+      </div>
+      <div class="field-group">
+        <span class="field-label">Size</span>
+        ${sizeToggleHtml("fieldSize", dog.size)}
+      </div>
       <div class="field-group">
         <label class="field-label" for="fieldAddress">Address</label>
         <input class="field-input" id="fieldAddress" value="${escapeHtml(dog.address)}" />
@@ -826,8 +1017,16 @@
         <input class="field-input mono" id="fieldPostcode" value="${escapeHtml(dog.postcode)}" />
       </div>
       <div class="field-group">
+        <span class="field-label">Map location</span>
+        <div class="location-row">
+          <span id="locationStatus">${locationStatusText(dog)}</span>
+          <button type="button" class="btn-secondary map-only" id="placeOnMapBtn">${hasLocation(dog) ? "Move pin" : "Place on map"}</button>
+        </div>
+      </div>
+      <div class="field-group">
         <label class="field-label" for="fieldKeysafe">Keysafe code</label>
         <input class="field-input mono" id="fieldKeysafe" value="${escapeHtml(dog.keysafe)}" placeholder="e.g. 1234" />
+        <label class="check-row"><input type="checkbox" id="fieldHasKey"${dog.hasKey ? " checked" : ""} /> We have a key for this house</label>
       </div>
       <div class="field-group">
         <label class="field-label" for="fieldInstructions">Instructions</label>
@@ -859,6 +1058,7 @@
         <textarea class="field-textarea" id="newNoteText" placeholder="Add a note…"></textarea>
         <button type="button" class="btn-secondary full" id="addNoteBtn">Add note</button>
       </div>
+      </div>
 
       <div class="sheet-actions">
         <button type="button" class="btn-secondary" id="archiveBtn">
@@ -867,6 +1067,7 @@
         <button type="button" class="btn-primary" id="saveFieldsBtn">Save</button>
       </div>
     `;
+    els.detailSheet.querySelector(".sheet-body").scrollTop = scrollTop;
 
     els.detailSheet.querySelector("#photoInput").addEventListener("change", async (e) => {
       const file = e.target.files[0];
@@ -901,6 +1102,9 @@
         address: els.detailSheet.querySelector("#fieldAddress").value.trim(),
         postcode: els.detailSheet.querySelector("#fieldPostcode").value.trim(),
         keysafe: els.detailSheet.querySelector("#fieldKeysafe").value.trim(),
+        hasKey: els.detailSheet.querySelector("#fieldHasKey").checked,
+        sex: els.detailSheet.querySelector("input[name='fieldSex']:checked").value,
+        size: els.detailSheet.querySelector("input[name='fieldSize']:checked").value,
         instructions: els.detailSheet.querySelector("#fieldInstructions").value.trim(),
         phone: els.detailSheet.querySelector("#fieldPhone").value.trim(),
       };
@@ -909,11 +1113,14 @@
         replaceDog(updated);
         renderDogsList();
         renderRounds();
-        toast("Saved");
+        closeDetailSheet();
+        toast(`${updated.name} saved`);
       } catch (err) {
         toast(err.message || "Failed to save");
       }
     });
+
+    els.detailSheet.querySelector("#placeOnMapBtn").addEventListener("click", () => startPlacing(dog.id));
 
     els.detailSheet.querySelector("#archiveBtn").addEventListener("click", async () => {
       await archiveDog(dog.id, !dog.archived);
@@ -938,12 +1145,12 @@
           <input class="field-input" id="newName" required />
         </div>
         <div class="field-group">
-          <label class="field-label" for="newSize">Size *</label>
-          <select class="field-select" id="newSize" required>
-            <option value="S">Small</option>
-            <option value="M">Medium</option>
-            <option value="L">Large</option>
-          </select>
+          <span class="field-label">Size</span>
+          ${sizeToggleHtml("newSize", "M")}
+        </div>
+        <div class="field-group">
+          <span class="field-label">Sex</span>
+          ${sexToggleHtml("newSex", "M")}
         </div>
         <div class="field-group">
           <label class="field-label" for="newAddress">Address *</label>
@@ -956,6 +1163,7 @@
         <div class="field-group">
           <label class="field-label" for="newKeysafe">Keysafe code</label>
           <input class="field-input mono" id="newKeysafe" />
+          <label class="check-row"><input type="checkbox" id="newHasKey" /> We have a key for this house</label>
         </div>
         <div class="field-group">
           <label class="field-label" for="newInstructions">Instructions</label>
@@ -977,10 +1185,12 @@
       const value = (id) => els.addSheet.querySelector(id).value.trim();
       const payload = {
         name: value("#newName"),
-        size: els.addSheet.querySelector("#newSize").value,
+        size: els.addSheet.querySelector("input[name='newSize']:checked").value,
         address: value("#newAddress"),
         postcode: value("#newPostcode"),
         keysafe: value("#newKeysafe"),
+        hasKey: els.addSheet.querySelector("#newHasKey").checked,
+        sex: els.addSheet.querySelector("input[name='newSex']:checked").value,
         instructions: value("#newInstructions"),
         phone: value("#newPhone"),
       };
@@ -1008,6 +1218,176 @@
     els.addSheet.innerHTML = "";
   }
 
+
+  // -------------------------------------------------------------------
+  // Map (Leaflet + OpenStreetMap tiles)
+  //
+  // What it shows follows the side panel:
+  //   - Rounds tab, a round open: numbered pins in stop order + route line
+  //   - Rounds tab, nothing open: every stop on the selected day as a dot
+  //   - Dogs tab: the dogs currently listed, as dots
+  // Pins/dots can be dragged to correct a location (saved as 'manual').
+  // The view only re-fits when what's shown changes, not on every redraw.
+  // -------------------------------------------------------------------
+  const mapState = { map: null, layer: null, fitKey: null, pending: false };
+
+  function hasLocation(dog) {
+    return typeof dog.lat === "number" && typeof dog.lng === "number";
+  }
+
+  function locationStatusText(dog) {
+    if (!hasLocation(dog)) return "Not on the map yet";
+    return dog.locationSource === "manual" ? "Pin placed by hand" : "Located from postcode";
+  }
+
+  function initMap() {
+    if (!window.L || !els.map) return;
+    const map = L.map(els.map, { zoomControl: false }).setView(MAP_HOME.center, MAP_HOME.zoom);
+    L.control.zoom({ position: "bottomright" }).addTo(map);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(map);
+    mapState.map = map;
+    mapState.layer = L.layerGroup().addTo(map);
+
+    map.on("click", (e) => {
+      if (state.placingDogId) placeDogAt(state.placingDogId, e.latlng);
+    });
+    // The map is hidden on narrow screens; recalc size when it comes back.
+    window.addEventListener("resize", debounce(() => map.invalidateSize(), 150));
+  }
+
+  // Coalesce the several renders a single click can trigger into one redraw.
+  function renderMap() {
+    if (!mapState.map || mapState.pending) return;
+    mapState.pending = true;
+    requestAnimationFrame(() => {
+      mapState.pending = false;
+      drawMap();
+    });
+  }
+
+  function mapContents() {
+    if (state.tab === "dogs") {
+      const q = state.dogsSearch.trim().toLowerCase();
+      const dogs = state.dogs
+        .filter((d) => state.showArchived || !d.archived)
+        .filter((d) => matchesQuery(d, q));
+      return { key: `dogs|${q}|${state.showArchived}`, stops: dogs.map((dog) => ({ dog })), route: false };
+    }
+    const run = runById(state.expandedRunId);
+    if (run) {
+      const stops = run.dogIds.map(dogById).filter(Boolean).map((dog, i) => ({ dog, number: i + 1 }));
+      return { key: `run|${run.id}`, stops, route: true };
+    }
+    const iso = toISODate(state.selectedDate);
+    const seen = new Set();
+    const stops = [];
+    runsForDate(iso).forEach((r) =>
+      r.dogIds.forEach((id) => {
+        const dog = dogById(id);
+        if (dog && !seen.has(id)) {
+          seen.add(id);
+          stops.push({ dog });
+        }
+      })
+    );
+    return { key: `day|${iso}`, stops, route: false };
+  }
+
+  function drawMap() {
+    const { key, stops, route } = mapContents();
+    mapState.layer.clearLayers();
+
+    const located = stops.filter((s) => hasLocation(s.dog));
+    const points = located.map((s) => [s.dog.lat, s.dog.lng]);
+
+    if (route && points.length > 1) {
+      L.polyline(points, { color: "#0f766e", weight: 3, opacity: 0.7, dashArray: "6 6", interactive: false })
+        .addTo(mapState.layer);
+    }
+
+    located.forEach(({ dog, number }) => {
+      const icon = number
+        ? L.divIcon({ className: "", html: `<div class="map-pin">${number}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] })
+        : L.divIcon({ className: "", html: `<div class="map-dot${dog.archived ? " is-archived" : ""}"></div>`, iconSize: [14, 14], iconAnchor: [7, 7] });
+      const marker = L.marker([dog.lat, dog.lng], {
+        icon,
+        draggable: true,
+        keyboard: false,
+        zIndexOffset: number ? 1000 - number : 0,
+      });
+      marker.bindTooltip(escapeHtml(dog.name), { direction: "top", offset: [0, number ? -14 : -7] });
+      marker.on("click", () => {
+        if (!state.placingDogId) openDetailSheet(dog.id);
+      });
+      marker.on("dragend", () => moveDogPin(dog.id, marker.getLatLng()));
+      marker.addTo(mapState.layer);
+    });
+
+    if (key !== mapState.fitKey) {
+      mapState.fitKey = key;
+      if (points.length === 1) mapState.map.setView(points[0], Math.max(mapState.map.getZoom(), 14));
+      else if (points.length > 1) mapState.map.fitBounds(points, { padding: [48, 48], maxZoom: 15 });
+    }
+  }
+
+  async function saveDogLocation(dogId, latlng) {
+    const updated = await api.patchDog(dogId, {
+      lat: Number(latlng.lat.toFixed(6)),
+      lng: Number(latlng.lng.toFixed(6)),
+    });
+    return replaceDog(updated);
+  }
+
+  async function moveDogPin(dogId, latlng) {
+    try {
+      const dog = await saveDogLocation(dogId, latlng);
+      toast(`${dog.name}'s pin moved`);
+    } catch (err) {
+      toast(err.message || "Failed to move pin");
+    }
+    renderMap();
+  }
+
+  // "Place on map" from the dog dialog: the dialog steps aside (unsaved
+  // edits stay in it), the next click on the map sets the location, then
+  // the dialog comes back.
+  function startPlacing(dogId) {
+    const dog = dogById(dogId);
+    if (!dog || !mapState.map) return;
+    state.placingDogId = dogId;
+    els.detailOverlay.hidden = true;
+    els.placeBannerText.textContent = `Click the map to place ${dog.name}`;
+    els.placeBanner.hidden = false;
+    els.map.classList.add("is-placing");
+    if (hasLocation(dog)) mapState.map.setView([dog.lat, dog.lng], Math.max(mapState.map.getZoom(), 15));
+  }
+
+  function stopPlacing() {
+    state.placingDogId = null;
+    els.placeBanner.hidden = true;
+    els.map.classList.remove("is-placing");
+    if (els.detailSheet.innerHTML) els.detailOverlay.hidden = false;
+  }
+
+  async function placeDogAt(dogId, latlng) {
+    try {
+      const dog = await saveDogLocation(dogId, latlng);
+      const status = els.detailSheet.querySelector("#locationStatus");
+      if (status) status.textContent = locationStatusText(dog);
+      const btn = els.detailSheet.querySelector("#placeOnMapBtn");
+      if (btn) btn.textContent = "Move pin";
+      renderRounds();
+      if (state.tab === "dogs") renderDogsList();
+      toast(`${dog.name} placed on the map`);
+    } catch (err) {
+      toast(err.message || "Failed to save location");
+    }
+    stopPlacing();
+  }
+
   // -------------------------------------------------------------------
   // Event wiring
   // -------------------------------------------------------------------
@@ -1015,8 +1395,10 @@
     els.tabs.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
 
     // Day strip
-    els.prevDayBtn.addEventListener("click", () => selectDate(addDays(state.selectedDate, -1)));
-    els.nextDayBtn.addEventListener("click", () => selectDate(addDays(state.selectedDate, 1)));
+    // Week arrows keep the same weekday (Wed → next Wed).
+    const shiftWeek = (n) => selectDate(weekdayOnOrAfter(addDays(state.selectedDate, n * 7)));
+    els.prevDayBtn.addEventListener("click", () => shiftWeek(-1));
+    els.nextDayBtn.addEventListener("click", () => shiftWeek(1));
     els.dayChips.addEventListener("click", (e) => {
       const chip = e.target.closest("[data-date]");
       if (chip) selectDate(fromISODate(chip.dataset.date));
@@ -1119,8 +1501,10 @@
         if (e.target === overlay) close();
       });
     });
+    els.placeCancelBtn.addEventListener("click", stopPlacing);
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
+      if (state.placingDogId) return stopPlacing();
       closeContextMenu();
       overlays.forEach(([overlay, close]) => {
         if (!overlay.hidden) close();
@@ -1129,16 +1513,69 @@
   }
 
   // -------------------------------------------------------------------
+  // Tooltips: any element with data-tooltip shows a small floating label on
+  // hover or keyboard focus (tap focuses it on touch screens). One fixed
+  // element so it isn't clipped by rows that hide overflow.
+  // -------------------------------------------------------------------
+  function wireTooltips() {
+    const tip = document.createElement("div");
+    tip.className = "tooltip";
+    tip.setAttribute("role", "tooltip");
+    tip.hidden = true;
+    document.body.appendChild(tip);
+
+    function show(target) {
+      tip.textContent = target.dataset.tooltip;
+      tip.hidden = false;
+      const rect = target.getBoundingClientRect();
+      const tipRect = tip.getBoundingClientRect();
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      left = Math.max(8, Math.min(left, window.innerWidth - tipRect.width - 8));
+      let top = rect.top - tipRect.height - 6;
+      if (top < 8) top = rect.bottom + 6;
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    }
+
+    function hide() {
+      tip.hidden = true;
+    }
+
+    document.addEventListener("mouseover", (e) => {
+      const target = e.target.closest("[data-tooltip]");
+      if (target) show(target);
+    });
+    document.addEventListener("mouseout", (e) => {
+      if (e.target.closest("[data-tooltip]")) hide();
+    });
+    document.addEventListener("focusin", (e) => {
+      const target = e.target.closest("[data-tooltip]");
+      if (target) show(target);
+      else hide();
+    });
+    document.addEventListener("focusout", hide);
+    document.addEventListener("scroll", hide, true);
+  }
+
+  // -------------------------------------------------------------------
   // Init
   // -------------------------------------------------------------------
   async function init() {
     wireEvents();
-    renderRoundsTab();
+    wireTooltips();
+    initMap();
+    restoreViewFromUrl();
+    switchTab(state.tab);
     try {
       const [dogs, runs] = await Promise.all([api.getDogs(), api.getRuns()]);
       state.dogs = dogs;
       state.runs = runs;
-      renderRoundsTab();
+      // A round in the URL wins over the date: jump to its day, or drop it
+      // if it no longer exists.
+      const round = runById(state.expandedRunId);
+      if (round) state.selectedDate = fromISODate(round.date);
+      else state.expandedRunId = null;
+      switchTab(state.tab);
     } catch (err) {
       toast(err.message || "Failed to load data");
       console.error(err);

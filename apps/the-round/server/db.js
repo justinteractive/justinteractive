@@ -29,9 +29,68 @@ function runMigrations() {
     const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
     db.exec(sql);
   }
+
+  ensureHasKey();
+  ensureSex();
+  ensureLocation();
+}
+
+// Map location per dog. location_source says where it came from:
+// 'postcode' (looked up from the postcode, see geocode.js) or 'manual'
+// (pin placed/dragged on the map, never overwritten by lookups).
+function ensureLocation() {
+  const columns = db.pragma("table_info(dogs)").map((c) => c.name);
+  if (!columns.includes("lat")) db.exec("ALTER TABLE dogs ADD COLUMN lat REAL");
+  if (!columns.includes("lng")) db.exec("ALTER TABLE dogs ADD COLUMN lng REAL");
+  if (!columns.includes("location_source")) {
+    db.exec("ALTER TABLE dogs ADD COLUMN location_source TEXT");
+  }
+}
+
+// Male/female per dog ("M" | "F", default "M"). When the column is first
+// added, existing dogs are backfilled once from the best guesses recorded in
+// the seed file (matched by id); after that the app owns the value.
+function ensureSex() {
+  const columns = db.pragma("table_info(dogs)").map((c) => c.name);
+  if (columns.includes("sex")) return;
+
+  db.exec(
+    "ALTER TABLE dogs ADD COLUMN sex TEXT NOT NULL DEFAULT 'M' CHECK (sex IN ('M', 'F'))"
+  );
+  const seedPath = path.join(__dirname, "seed", "dogs.seed.json");
+  const seedDogs = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+  const update = db.prepare("UPDATE dogs SET sex = 'F' WHERE id = ?");
+  db.transaction(() => {
+    seedDogs.filter((d) => d.sex === "F").forEach((d) => update.run(d.id));
+  })();
+}
+
+// "We have a key for this dog's house" used to be marked by a trailing "*"
+// on the dog's name. It's now a proper `has_key` flag. SQLite can't
+// `ADD COLUMN IF NOT EXISTS`, and the .sql migrations re-run on every boot,
+// so this step lives in JS. Both parts are idempotent: the UPDATE only
+// touches names that still end in "*".
+function ensureHasKey() {
+  const columns = db.pragma("table_info(dogs)").map((c) => c.name);
+  if (!columns.includes("has_key")) {
+    db.exec("ALTER TABLE dogs ADD COLUMN has_key INTEGER NOT NULL DEFAULT 0");
+  }
+  db.exec(`
+    UPDATE dogs
+    SET has_key = 1, name = trim(rtrim(trim(name), '*'))
+    WHERE trim(name) LIKE '%*'
+  `);
+}
+
+// Shared with the seed and the API so a "*" typed on a name is converted too.
+function splitKeyMarker(name) {
+  const trimmed = String(name || "").trim();
+  if (!trimmed.endsWith("*")) return { name: trimmed, hasKey: false };
+  return { name: trimmed.replace(/\*+$/, "").trim(), hasKey: true };
 }
 
 runMigrations();
 
 module.exports = db;
 module.exports.DATA_DIR = DATA_DIR;
+module.exports.splitKeyMarker = splitKeyMarker;

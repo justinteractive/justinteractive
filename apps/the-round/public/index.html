@@ -8,9 +8,43 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+
+<!-- Inline icon sprite (Lucide icons, ISC licence — lucide.dev). Inline so
+     icons inherit currentColor (teal/grey on tabs, white on buttons). -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="icon-van" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 6v5a1 1 0 0 0 1 1h6.102a1 1 0 0 1 .712.298l.898.91a1 1 0 0 1 .288.702V17a1 1 0 0 1-1 1h-3" />
+    <path d="M5 18H3a1 1 0 0 1-1-1V8a2 2 0 0 1 2-2h12c1.1 0 2.1.8 2.4 1.8l1.176 4.2" />
+    <path d="M9 18h5" />
+    <circle cx="16" cy="18" r="2" />
+    <circle cx="7" cy="18" r="2" />
+  </symbol>
+  <symbol id="icon-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+    <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+  </symbol>
+  <symbol id="icon-mars" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M16 3h5v5" />
+    <path d="m21 3-6.75 6.75" />
+    <circle cx="10" cy="14" r="6" />
+  </symbol>
+  <symbol id="icon-venus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 15v7" />
+    <path d="M9 19h6" />
+    <circle cx="12" cy="9" r="6" />
+  </symbol>
+  <symbol id="icon-dog" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11.25 16.25h1.5L12 17z" />
+    <path d="M16 14v.5" />
+    <path d="M4.42 11.247A13.152 13.152 0 0 0 4 14.556C4 18.728 7.582 21 12 21s8-2.272 8-6.444a11.702 11.702 0 0 0-.493-3.309" />
+    <path d="M8 14v.5" />
+    <path d="M8.5 8.5c-.384 1.05-1.083 2.028-2.344 2.5-1.931.722-3.576-.297-3.656-1-.113-.994 1.177-6.53 4-7 1.923-.321 3.651.845 3.651 2.235A7.497 7.497 0 0 1 14 5.277c0-1.39 1.844-2.598 3.767-2.277 2.823.47 4.113 6.006 4 7-.08.703-1.725 1.722-3.656 1-1.261-.472-1.855-1.45-2.239-2.5" />
+  </symbol>
+</svg>
 
 <div id="app" class="layout">
 
@@ -22,33 +56,38 @@
     </header>
 
     <nav class="tabs" role="tablist">
-      <button type="button" class="tab is-active" role="tab" data-tab="rounds" aria-selected="true">Rounds</button>
-      <button type="button" class="tab" role="tab" data-tab="dogs" aria-selected="false">Dogs</button>
+      <button type="button" class="tab is-active" role="tab" data-tab="rounds" aria-selected="true">
+        <svg class="icon" width="18" height="18" aria-hidden="true"><use href="#icon-van" /></svg>
+        Rounds
+      </button>
+      <button type="button" class="tab" role="tab" data-tab="dogs" aria-selected="false">
+        <svg class="icon" width="18" height="18" aria-hidden="true"><use href="#icon-dog" /></svg>
+        Dogs
+      </button>
     </nav>
 
     <!-- Rounds tab -->
     <section id="roundsTab" class="tab-panel">
       <div class="week">
         <div class="day-strip">
-          <button type="button" class="chevron-btn" id="prevDayBtn" aria-label="Previous day">
+          <button type="button" class="chevron-btn" id="prevDayBtn" aria-label="Previous week">
             <img src="icons/chevron-left.svg" width="24" height="24" alt="" />
           </button>
           <div id="dayChips" class="day-chips"></div>
-          <button type="button" class="chevron-btn" id="nextDayBtn" aria-label="Next day">
+          <button type="button" class="chevron-btn" id="nextDayBtn" aria-label="Next week">
             <img src="icons/chevron-right.svg" width="24" height="24" alt="" />
           </button>
         </div>
       </div>
 
       <div class="rounds-list">
-        <div class="day-title">
-          <h1 id="dayTitle" class="day-title-text"></h1>
+        <div id="roundCards" class="round-cards"></div>
+        <div class="add-round-row">
           <button type="button" class="btn-primary" id="addRoundBtn">
-            <img src="icons/plus.svg" width="16" height="16" alt="" />
+            <svg class="icon" width="18" height="18" aria-hidden="true"><use href="#icon-van" /></svg>
             Add round
           </button>
         </div>
-        <div id="roundCards" class="round-cards"></div>
       </div>
     </section>
 
@@ -71,9 +110,13 @@
     </section>
   </aside>
 
-  <!-- ============ Map area (placeholder until the real map is built) ============ -->
+  <!-- ============ Map ============ -->
   <main class="map-area" aria-label="Map">
-    <p class="map-placeholder">Map coming soon</p>
+    <div id="map" class="map"></div>
+    <div id="placeBanner" class="place-banner" hidden>
+      <span id="placeBannerText"></span>
+      <button type="button" class="btn-secondary" id="placeCancelBtn">Cancel</button>
+    </div>
   </main>
 
   <!-- Kebab context menu (anchored dynamically) -->
@@ -99,6 +142,7 @@
 
 </div>
 
+<script src="vendor/leaflet/leaflet.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

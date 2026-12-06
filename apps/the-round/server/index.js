@@ -8,6 +8,7 @@ const db = require("./db");
 const { seedIfEmpty } = require("./seed/seed");
 const dogsRouter = require("./routes/dogs");
 const runsRouter = require("./routes/runs");
+const { geocodeMissing } = require("./geocode");
 
 const PORT = process.env.PORT || 4100;
 const UPLOADS_DIR = path.resolve(
@@ -25,6 +26,15 @@ if (seedResult.seeded) {
 } else {
   console.log(`[the-round] dogs table already has ${seedResult.count} row(s), skipping seed.`);
 }
+
+// Fill in map locations for any dog with a postcode but no pin yet (only
+// postcodes are sent to postcodes.io). Runs in the background; a failure
+// just means those dogs stay unplaced until the next boot.
+geocodeMissing(db)
+  .then(({ attempted, located }) => {
+    if (attempted) console.log(`[the-round] Located ${located} of ${attempted} dog(s) by postcode.`);
+  })
+  .catch((err) => console.warn("[the-round] Postcode lookup skipped:", err.message));
 
 const app = express();
 app.disable("x-powered-by");
@@ -104,6 +114,11 @@ app.use(express.json());
 // references, and app.js's fetch() calls use relative "api/..." paths.
 app.use(express.static(PUBLIC_DIR));
 app.use("/uploads", express.static(UPLOADS_DIR));
+// Leaflet (map library) served from node_modules, also behind auth.
+app.use(
+  "/vendor/leaflet",
+  express.static(path.join(__dirname, "..", "node_modules", "leaflet", "dist"))
+);
 
 app.use("/api/dogs", dogsRouter);
 app.use("/api/runs", runsRouter);

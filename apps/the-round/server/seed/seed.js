@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { splitKeyMarker } = require("../db");
 
 const SEED_PATH = path.join(__dirname, "dogs.seed.json");
 
@@ -20,19 +21,23 @@ function seedIfEmpty(db) {
     INSERT INTO dogs (
       id, name, size, address, postcode, district, keysafe,
       instructions, phone, group_note, order_num, archived,
-      photo_path, created_at
+      photo_path, created_at, has_key, sex
     ) VALUES (
       @id, @name, @size, @address, @postcode, @district, @keysafe,
       @instructions, @phone, @group_note, @order_num, 0,
-      NULL, @created_at
+      NULL, @created_at, @has_key, @sex
     )
   `);
 
   const insertAll = db.transaction((rows) => {
     rows.forEach((dog, index) => {
+      // Seed names mark "we have a key" with a trailing "*".
+      const { name, hasKey } = splitKeyMarker(dog.name);
       insert.run({
         id: dog.id,
-        name: dog.name,
+        name,
+        has_key: hasKey ? 1 : 0,
+        sex: dog.sex === "F" ? "F" : "M",
         size: dog.size,
         address: dog.address,
         postcode: dog.postcode || null,

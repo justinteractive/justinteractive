@@ -4,6 +4,8 @@ const multer = require("multer");
 const fs = require("fs");
 const path = require("path");
 const db = require("../db");
+const { splitKeyMarker } = db;
+const { lookupPostcode, normalizePostcode } = require("../geocode");
 
 const router = express.Router();
 
@@ -49,6 +51,11 @@ function dogRowToApi(row, notes) {
     groupNote: row.group_note || "",
     orderNum: row.order_num,
     archived: !!row.archived,
+    hasKey: !!row.has_key,
+    sex: row.sex === "F" ? "F" : "M",
+    lat: typeof row.lat === "number" ? row.lat : null,
+    lng: typeof row.lng === "number" ? row.lng : null,
+    locationSource: row.location_source || null,
     photoPath: row.photo_path || null,
     createdAt: row.created_at,
     notes: (notes || []).map((n) => ({
@@ -81,9 +88,41 @@ router.get("/", (req, res) => {
 });
 
 // POST /api/dogs
-router.post("/", (req, res) => {
-  const { name, size, address, postcode, keysafe, instructions, phone, groupNote } =
+router.post("/", async (req, res, next) => {
+  try {
+    await createDog(req, res);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Postcode lookups never block saving: if postcodes.io is down or doesn't
+// know the postcode, the dog is saved without a location and can be placed
+// on the map by hand.
+async function safeLookup(postcode) {
+  try {
+    return await lookupPostcode(postcode);
+  } catch (err) {
+    console.warn("[the-round] Postcode lookup failed:", err.message);
+    return undefined; // undefined = lookup failed, null = postcode unknown
+  }
+}
+
+function validLatLng(lat, lng) {
+  return (
+    typeof lat === "number" && typeof lng === "number" &&
+    Number.isFinite(lat) && Number.isFinite(lng) &&
+    lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
+  );
+}
+
+async function createDog(req, res) {
+  const { size, address, postcode, keysafe, instructions, phone, groupNote } =
     req.body || {};
+  // A trailing "*" on the name still means "we have a key".
+  const marker = splitKeyMarker(req.body && req.body.name);
+  const name = marker.name;
+  const hasKey = marker.hasKey || !!(req.body && req.body.hasKey);
 
   if (!name || !size || !address) {
     return res
@@ -93,6 +132,10 @@ router.post("/", (req, res) => {
   if (!["S", "M", "L"].includes(size)) {
     return res.status(400).json({ error: "size must be one of S, M, L" });
   }
+  const sex = (req.body && req.body.sex) || "M";
+  if (!["M", "F"].includes(sex)) {
+    return res.status(400).json({ error: "sex must be M or F" });
+  }
 
   const { max } = db
     .prepare("SELECT MAX(order_num) AS max FROM dogs")
@@ -101,20 +144,23 @@ router.post("/", (req, res) => {
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
+  const location = postcode ? await safeLookup(postcode) : null;
 
   db.prepare(
     `INSERT INTO dogs (
       id, name, size, address, postcode, district, keysafe,
       instructions, phone, group_note, order_num, archived,
-      photo_path, created_at
+      photo_path, created_at, has_key, sex, lat, lng, location_source
     ) VALUES (
       @id, @name, @size, @address, @postcode, NULL, @keysafe,
       @instructions, @phone, @groupNote, @orderNum, 0,
-      NULL, @createdAt
+      NULL, @createdAt, @hasKey, @sex, @lat, @lng, @locationSource
     )`
   ).run({
     id,
     name,
+    hasKey: hasKey ? 1 : 0,
+    sex,
     size,
     address,
     postcode: postcode || null,
@@ -124,14 +170,25 @@ router.post("/", (req, res) => {
     groupNote: groupNote || null,
     orderNum: nextOrder,
     createdAt: now,
+    lat: location ? location.lat : null,
+    lng: location ? location.lng : null,
+    locationSource: location ? "postcode" : null,
   });
 
   const row = db.prepare("SELECT * FROM dogs WHERE id = ?").get(id);
   res.status(201).json(dogRowToApi(row, []));
-});
+}
 
 // PATCH /api/dogs/:id
-router.patch("/:id", (req, res) => {
+router.patch("/:id", async (req, res, next) => {
+  try {
+    await patchDog(req, res);
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function patchDog(req, res) {
   const { id } = req.params;
   const existing = db.prepare("SELECT * FROM dogs WHERE id = ?").get(id);
   if (!existing) {
@@ -149,20 +206,62 @@ router.patch("/:id", (req, res) => {
     phone: "phone",
     groupNote: "group_note",
     archived: "archived",
+    hasKey: "has_key",
+    sex: "sex",
   };
+
+  const body = { ...(req.body || {}) };
+  if (Object.prototype.hasOwnProperty.call(body, "name")) {
+    const marker = splitKeyMarker(body.name);
+    body.name = marker.name;
+    if (marker.hasKey) body.hasKey = true;
+  }
 
   const updates = [];
   const values = {};
 
   for (const [apiKey, column] of Object.entries(fieldMap)) {
-    if (Object.prototype.hasOwnProperty.call(req.body || {}, apiKey)) {
-      let value = req.body[apiKey];
+    if (Object.prototype.hasOwnProperty.call(body, apiKey)) {
+      let value = body[apiKey];
       if (apiKey === "size" && !["S", "M", "L"].includes(value)) {
         return res.status(400).json({ error: "size must be one of S, M, L" });
       }
-      if (apiKey === "archived") value = value ? 1 : 0;
+      if (apiKey === "sex" && !["M", "F"].includes(value)) {
+        return res.status(400).json({ error: "sex must be M or F" });
+      }
+      if (apiKey === "archived" || apiKey === "hasKey") value = value ? 1 : 0;
       updates.push(`${column} = @${column}`);
       values[column] = value;
+    }
+  }
+
+  // Location. Sending lat/lng means the pin was placed or dragged by hand
+  // ('manual'); sending lat: null clears it. Otherwise a changed postcode
+  // is looked up again and replaces the pin.
+  const setLocation = (lat, lng, source) => {
+    updates.push("lat = @lat", "lng = @lng", "location_source = @location_source");
+    values.lat = lat;
+    values.lng = lng;
+    values.location_source = source;
+  };
+  if (Object.prototype.hasOwnProperty.call(body, "lat")) {
+    if (body.lat === null) {
+      setLocation(null, null, null);
+    } else if (validLatLng(body.lat, body.lng)) {
+      setLocation(body.lat, body.lng, "manual");
+    } else {
+      return res.status(400).json({ error: "lat and lng must be valid numbers" });
+    }
+  } else if (
+    Object.prototype.hasOwnProperty.call(body, "postcode") &&
+    normalizePostcode(body.postcode) !== normalizePostcode(existing.postcode)
+  ) {
+    const location = body.postcode ? await safeLookup(body.postcode) : null;
+    if (location) {
+      setLocation(location.lat, location.lng, "postcode");
+    } else if (location === null && existing.location_source === "postcode") {
+      // New postcode isn't known: the old postcode's pin would be wrong.
+      setLocation(null, null, null);
     }
   }
 
@@ -177,7 +276,7 @@ router.patch("/:id", (req, res) => {
 
   const row = db.prepare("SELECT * FROM dogs WHERE id = ?").get(id);
   res.json(dogRowToApi(row, notesForDogStmt.all(id)));
-});
+}
 
 // POST /api/dogs/:id/notes
 router.post("/:id/notes", (req, res) => {
