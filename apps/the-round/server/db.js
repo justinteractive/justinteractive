@@ -36,7 +36,7 @@ function runMigrations() {
 }
 
 // Map location per dog. location_source says where it came from:
-// 'postcode' (looked up from the postcode, see geocode.js) or 'manual'
+// 'google' (address lookup), 'postcode' (postcode centre) or 'manual'
 // (pin placed/dragged on the map, never overwritten by lookups).
 function ensureLocation() {
   const columns = db.pragma("table_info(dogs)").map((c) => c.name);
@@ -45,6 +45,10 @@ function ensureLocation() {
   if (!columns.includes("location_source")) {
     db.exec("ALTER TABLE dogs ADD COLUMN location_source TEXT");
   }
+  // Google place ID (may be stored indefinitely) and when the location was
+  // last looked up (Google coordinates are refreshed after 30 days).
+  if (!columns.includes("place_id")) db.exec("ALTER TABLE dogs ADD COLUMN place_id TEXT");
+  if (!columns.includes("geocoded_at")) db.exec("ALTER TABLE dogs ADD COLUMN geocoded_at TEXT");
 }
 
 // Male/female per dog ("M" | "F", default "M"). When the column is first

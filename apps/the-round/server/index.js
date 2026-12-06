@@ -8,7 +8,8 @@ const db = require("./db");
 const { seedIfEmpty } = require("./seed/seed");
 const dogsRouter = require("./routes/dogs");
 const runsRouter = require("./routes/runs");
-const { geocodeMissing } = require("./geocode");
+const settingsRouter = require("./routes/settings");
+const { locateDogs, googleEnabled } = require("./geocode");
 
 const PORT = process.env.PORT || 4100;
 const UPLOADS_DIR = path.resolve(
@@ -27,14 +28,27 @@ if (seedResult.seeded) {
   console.log(`[the-round] dogs table already has ${seedResult.count} row(s), skipping seed.`);
 }
 
-// Fill in map locations for any dog with a postcode but no pin yet (only
-// postcodes are sent to postcodes.io). Runs in the background; a failure
-// just means those dogs stay unplaced until the next boot.
-geocodeMissing(db)
-  .then(({ attempted, located }) => {
-    if (attempted) console.log(`[the-round] Located ${located} of ${attempted} dog(s) by postcode.`);
-  })
-  .catch((err) => console.warn("[the-round] Postcode lookup skipped:", err.message));
+// Map locations (see geocode.js): fill in dogs never looked up, and refresh
+// any looked up more than 30 days ago. Runs in the background at boot and
+// then daily; a failure just means a retry next time. Pins placed by hand
+// are never touched.
+async function refreshLocations() {
+  try {
+    const { attempted, located, failed } = await locateDogs(db);
+    if (attempted) {
+      console.log(
+        `[the-round] Located ${located} of ${attempted} dog(s)` +
+          `${googleEnabled() ? " (Google, postcode fallback)" : " by postcode"}` +
+          `${failed ? `, ${failed} failed` : ""}.`
+      );
+    }
+    await settingsRouter.locateSettingsPlaces();
+  } catch (err) {
+    console.warn("[the-round] Location refresh skipped:", err.message);
+  }
+}
+refreshLocations();
+setInterval(refreshLocations, 24 * 60 * 60 * 1000).unref();
 
 const app = express();
 app.disable("x-powered-by");
@@ -122,6 +136,7 @@ app.use(
 
 app.use("/api/dogs", dogsRouter);
 app.use("/api/runs", runsRouter);
+app.use("/api/settings", settingsRouter);
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Not found" });

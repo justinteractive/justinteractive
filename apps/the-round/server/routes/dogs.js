@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const db = require("../db");
 const { splitKeyMarker } = db;
-const { lookupPostcode, normalizePostcode } = require("../geocode");
+const { safeLocate, normalizePostcode } = require("../geocode");
 
 const router = express.Router();
 
@@ -96,17 +96,10 @@ router.post("/", async (req, res, next) => {
   }
 });
 
-// Postcode lookups never block saving: if postcodes.io is down or doesn't
-// know the postcode, the dog is saved without a location and can be placed
-// on the map by hand.
-async function safeLookup(postcode) {
-  try {
-    return await lookupPostcode(postcode);
-  } catch (err) {
-    console.warn("[the-round] Postcode lookup failed:", err.message);
-    return undefined; // undefined = lookup failed, null = postcode unknown
-  }
-}
+// Location lookups (geocode.js) never block saving: if the services are down
+// or can't place the address, the dog is saved without a location and can
+// be placed on the map by hand. safeLocate resolves undefined on failure,
+// null when the address/postcode is unknown.
 
 function validLatLng(lat, lng) {
   return (
@@ -144,17 +137,19 @@ async function createDog(req, res) {
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  const location = postcode ? await safeLookup(postcode) : null;
+  const location = await safeLocate(address, postcode);
 
   db.prepare(
     `INSERT INTO dogs (
       id, name, size, address, postcode, district, keysafe,
       instructions, phone, group_note, order_num, archived,
-      photo_path, created_at, has_key, sex, lat, lng, location_source
+      photo_path, created_at, has_key, sex, lat, lng, location_source,
+      place_id, geocoded_at
     ) VALUES (
       @id, @name, @size, @address, @postcode, NULL, @keysafe,
       @instructions, @phone, @groupNote, @orderNum, 0,
-      NULL, @createdAt, @hasKey, @sex, @lat, @lng, @locationSource
+      NULL, @createdAt, @hasKey, @sex, @lat, @lng, @locationSource,
+      @placeId, @geocodedAt
     )`
   ).run({
     id,
@@ -172,7 +167,10 @@ async function createDog(req, res) {
     createdAt: now,
     lat: location ? location.lat : null,
     lng: location ? location.lng : null,
-    locationSource: location ? "postcode" : null,
+    locationSource: location ? location.source : null,
+    placeId: location ? location.placeId : null,
+    // A failed lookup (undefined) leaves this null so the next boot retries.
+    geocodedAt: location === undefined || (location && location.retry) ? null : now,
   });
 
   const row = db.prepare("SELECT * FROM dogs WHERE id = ?").get(id);
@@ -236,32 +234,46 @@ async function patchDog(req, res) {
   }
 
   // Location. Sending lat/lng means the pin was placed or dragged by hand
-  // ('manual'); sending lat: null clears it. Otherwise a changed postcode
-  // is looked up again and replaces the pin.
-  const setLocation = (lat, lng, source) => {
-    updates.push("lat = @lat", "lng = @lng", "location_source = @location_source");
-    values.lat = lat;
-    values.lng = lng;
-    values.location_source = source;
+  // ('manual'); sending lat: null clears it. Otherwise a changed address or
+  // postcode means the dog has moved: look it up again and replace the pin.
+  const setLocation = (loc) => {
+    updates.push(
+      "lat = @lat", "lng = @lng", "location_source = @location_source",
+      "place_id = @place_id", "geocoded_at = @geocoded_at"
+    );
+    values.lat = loc ? loc.lat : null;
+    values.lng = loc ? loc.lng : null;
+    values.location_source = loc ? loc.source : null;
+    values.place_id = loc ? loc.placeId || null : null;
+    values.geocoded_at = loc && loc.retry ? null : new Date().toISOString();
   };
-  if (Object.prototype.hasOwnProperty.call(body, "lat")) {
+  const has = (key) => Object.prototype.hasOwnProperty.call(body, key);
+  const addressChanged =
+    has("address") && String(body.address || "").trim() !== String(existing.address || "").trim();
+  const postcodeChanged =
+    has("postcode") && normalizePostcode(body.postcode) !== normalizePostcode(existing.postcode);
+
+  if (has("lat")) {
     if (body.lat === null) {
-      setLocation(null, null, null);
+      setLocation(null);
     } else if (validLatLng(body.lat, body.lng)) {
-      setLocation(body.lat, body.lng, "manual");
+      setLocation({ lat: body.lat, lng: body.lng, source: "manual" });
     } else {
       return res.status(400).json({ error: "lat and lng must be valid numbers" });
     }
-  } else if (
-    Object.prototype.hasOwnProperty.call(body, "postcode") &&
-    normalizePostcode(body.postcode) !== normalizePostcode(existing.postcode)
-  ) {
-    const location = body.postcode ? await safeLookup(body.postcode) : null;
+  } else if (addressChanged || postcodeChanged) {
+    const location = await safeLocate(
+      has("address") ? body.address : existing.address,
+      has("postcode") ? body.postcode : existing.postcode
+    );
     if (location) {
-      setLocation(location.lat, location.lng, "postcode");
-    } else if (location === null && existing.location_source === "postcode") {
-      // New postcode isn't known: the old postcode's pin would be wrong.
-      setLocation(null, null, null);
+      setLocation(location);
+    } else if (location === null) {
+      // The new address can't be found: the old pin would be wrong.
+      setLocation(null);
+    } else if (existing.location_source !== "manual") {
+      // Services down: keep the old pin for now and retry on the next boot.
+      updates.push("geocoded_at = NULL");
     }
   }
 

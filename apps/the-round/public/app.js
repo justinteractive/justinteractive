@@ -43,6 +43,9 @@
     addOverlay: document.getElementById("addOverlay"),
     addSheet: document.getElementById("addSheet"),
     toast: document.getElementById("toast"),
+    settingsBtn: document.getElementById("settingsBtn"),
+    settingsOverlay: document.getElementById("settingsOverlay"),
+    settingsSheet: document.getElementById("settingsSheet"),
 
     map: document.getElementById("map"),
     placeBanner: document.getElementById("placeBanner"),
@@ -63,6 +66,7 @@
     showArchived: false,
     picker: { runId: null, query: "", open: false, activeIndex: 0 },
     placingDogId: null, // set while "Place on map" waits for a click
+    settings: null, // { base, daycare, departures } from api/settings
   };
 
   // -------------------------------------------------------------------
@@ -150,6 +154,9 @@
   const api = {
     getDogs: () => request("api/dogs?includeArchived=true", undefined, "Failed to load dogs"),
     createDog: (payload) => request("api/dogs", jsonOptions("POST", payload)),
+    getSettings: () => request("api/settings", undefined, "Failed to load settings"),
+    patchSettings: (payload) =>
+      request("api/settings", jsonOptions("PATCH", payload), "Failed to save settings"),
     patchDog: (id, payload) =>
       request(`api/dogs/${encodeURIComponent(id)}`, jsonOptions("PATCH", payload)),
     addNote: (id, text) =>
@@ -1237,7 +1244,9 @@
 
   function locationStatusText(dog) {
     if (!hasLocation(dog)) return "Not on the map yet";
-    return dog.locationSource === "manual" ? "Pin placed by hand" : "Located from postcode";
+    if (dog.locationSource === "manual") return "Pin placed by hand";
+    if (dog.locationSource === "google") return "Located from address";
+    return "Located from postcode (approximate)";
   }
 
   function initMap() {
@@ -1326,6 +1335,28 @@
       marker.addTo(mapState.layer);
     });
 
+    // Base and daycare are always shown; drag to correct them.
+    const placePoints = [];
+    [["base", "B", "Base"], ["daycare", "D", "Daycare"]].forEach(([key, letter, label]) => {
+      const place = state.settings && state.settings[key];
+      if (!place || !hasLocation(place)) return;
+      placePoints.push([place.lat, place.lng]);
+      const marker = L.marker([place.lat, place.lng], {
+        icon: L.divIcon({ className: "", html: `<div class="map-place">${letter}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
+        draggable: true,
+        keyboard: false,
+        zIndexOffset: 2000,
+      });
+      marker.bindTooltip(label, { direction: "top", offset: [0, -14] });
+      marker.on("click", () => {
+        if (!state.placingDogId) openSettingsSheet();
+      });
+      marker.on("dragend", () => movePlacePin(key, label, marker.getLatLng()));
+      marker.addTo(mapState.layer);
+    });
+    // An open round's view includes base and daycare (its start/end points).
+    if (route) points.push(...placePoints);
+
     if (key !== mapState.fitKey) {
       mapState.fitKey = key;
       if (points.length === 1) mapState.map.setView(points[0], Math.max(mapState.map.getZoom(), 14));
@@ -1345,6 +1376,18 @@
     try {
       const dog = await saveDogLocation(dogId, latlng);
       toast(`${dog.name}'s pin moved`);
+    } catch (err) {
+      toast(err.message || "Failed to move pin");
+    }
+    renderMap();
+  }
+
+  async function movePlacePin(key, label, latlng) {
+    try {
+      state.settings = await api.patchSettings({
+        [key]: { lat: Number(latlng.lat.toFixed(6)), lng: Number(latlng.lng.toFixed(6)) },
+      });
+      toast(`${label} pin moved`);
     } catch (err) {
       toast(err.message || "Failed to move pin");
     }
@@ -1386,6 +1429,112 @@
       toast(err.message || "Failed to save location");
     }
     stopPlacing();
+  }
+
+
+  // -------------------------------------------------------------------
+  // Settings sheet: base + daycare addresses (start/end of every run) and
+  // default departure times used for traffic-aware routing.
+  // -------------------------------------------------------------------
+  function placeStatusHtml(place) {
+    if (!place || (!place.address && !place.postcode)) return "";
+    if (!hasLocation(place)) return `<div class="location-status is-missing">Couldn't find this address on the map. Check it, or drag its pin once placed.</div>`;
+    return `<div class="location-status">${escapeHtml(locationStatusText(place))}</div>`;
+  }
+
+  function placeFieldsHtml(key, title, hint, place) {
+    return `
+      <section class="settings-section">
+        <h3 class="settings-section-title">${title}</h3>
+        <p class="settings-hint">${hint}</p>
+        <div class="field-group">
+          <label class="field-label" for="${key}Address">Address</label>
+          <input class="field-input" id="${key}Address" value="${escapeHtml(place.address)}" autocomplete="off" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="${key}Postcode">Postcode</label>
+          <input class="field-input mono" id="${key}Postcode" value="${escapeHtml(place.postcode)}" autocomplete="off" />
+          ${placeStatusHtml(place)}
+        </div>
+      </section>`;
+  }
+
+  function openSettingsSheet() {
+    const settings = state.settings || {
+      base: { address: "", postcode: "" },
+      daycare: { address: "", postcode: "" },
+      departures: { collection: "06:30", dropoff: "15:30" },
+    };
+    els.settingsSheet.classList.add("sheet--pinned");
+    els.settingsSheet.innerHTML = `
+      <div class="sheet-header">
+        <h2 class="sheet-title" id="settingsTitle">Settings</h2>
+        <button type="button" class="sheet-close" data-action="close" aria-label="Close">✕</button>
+      </div>
+      <form class="sheet-body" id="settingsForm">
+        ${placeFieldsHtml("base", "Base", "Where the van starts collection runs and finishes drop-off runs.", settings.base)}
+        ${placeFieldsHtml("daycare", "Daycare", "Where collection runs finish and drop-off runs start.", settings.daycare)}
+        <section class="settings-section">
+          <h3 class="settings-section-title">Departure times</h3>
+          <p class="settings-hint">Used to estimate traffic for future runs. Today's runs use the current time.</p>
+          <div class="field-row">
+            <div class="field-group field-grow">
+              <label class="field-label" for="departCollection">Collection</label>
+              <input class="field-input mono" type="time" id="departCollection" value="${escapeHtml(settings.departures.collection)}" required />
+            </div>
+            <div class="field-group field-grow">
+              <label class="field-label" for="departDropoff">Drop-off</label>
+              <input class="field-input mono" type="time" id="departDropoff" value="${escapeHtml(settings.departures.dropoff)}" required />
+            </div>
+          </div>
+        </section>
+      </form>
+      <div class="sheet-actions">
+        <button type="button" class="btn-secondary" data-action="close">Cancel</button>
+        <button type="submit" class="btn-primary" form="settingsForm">Save</button>
+      </div>
+    `;
+
+    els.settingsSheet.querySelectorAll("[data-action='close']").forEach((b) =>
+      b.addEventListener("click", closeSettingsSheet)
+    );
+    els.settingsSheet.querySelector("#settingsForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const value = (id) => els.settingsSheet.querySelector(id).value.trim();
+      const payload = {
+        base: { address: value("#baseAddress"), postcode: value("#basePostcode") },
+        daycare: { address: value("#daycareAddress"), postcode: value("#daycarePostcode") },
+        departures: { collection: value("#departCollection"), dropoff: value("#departDropoff") },
+      };
+      const saveBtn = els.settingsSheet.querySelector("button[type='submit']");
+      saveBtn.disabled = true;
+      try {
+        state.settings = await api.patchSettings(payload);
+        renderMap();
+        const missing = ["base", "daycare"].filter((k) => {
+          const p = state.settings[k];
+          return (p.address || p.postcode) && !hasLocation(p);
+        });
+        if (missing.length) {
+          // Keep the dialog open so the "couldn't find" note is visible.
+          openSettingsSheet();
+          toast("Saved, but an address couldn't be found on the map");
+        } else {
+          closeSettingsSheet();
+          toast("Settings saved");
+        }
+      } catch (err) {
+        saveBtn.disabled = false;
+        toast(err.message || "Failed to save settings");
+      }
+    });
+
+    els.settingsOverlay.hidden = false;
+  }
+
+  function closeSettingsSheet() {
+    els.settingsOverlay.hidden = true;
+    els.settingsSheet.innerHTML = "";
   }
 
   // -------------------------------------------------------------------
@@ -1472,6 +1621,7 @@
       renderDogsList();
     });
     els.addDogBtn.addEventListener("click", openAddSheet);
+    els.settingsBtn.addEventListener("click", openSettingsSheet);
     els.dogsList.addEventListener("click", (e) => {
       const detailBtn = e.target.closest("[data-action='open-detail']");
       if (detailBtn) return openDetailSheet(detailBtn.dataset.dogId);
@@ -1495,6 +1645,7 @@
       [els.roundOverlay, closeRoundSheet],
       [els.detailOverlay, closeDetailSheet],
       [els.addOverlay, closeAddSheet],
+      [els.settingsOverlay, closeSettingsSheet],
     ];
     overlays.forEach(([overlay, close]) => {
       overlay.addEventListener("click", (e) => {
@@ -1567,9 +1718,14 @@
     restoreViewFromUrl();
     switchTab(state.tab);
     try {
-      const [dogs, runs] = await Promise.all([api.getDogs(), api.getRuns()]);
+      const [dogs, runs, settings] = await Promise.all([
+        api.getDogs(),
+        api.getRuns(),
+        api.getSettings().catch(() => null), // the map still works without it
+      ]);
       state.dogs = dogs;
       state.runs = runs;
+      state.settings = settings;
       // A round in the URL wins over the date: jump to its day, or drop it
       // if it no longer exists.
       const round = runById(state.expandedRunId);

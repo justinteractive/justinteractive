@@ -37,6 +37,10 @@
     <path d="M9 19h6" />
     <circle cx="12" cy="9" r="6" />
   </symbol>
+  <symbol id="icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+    <circle cx="12" cy="12" r="3" />
+  </symbol>
   <symbol id="icon-dog" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M11.25 16.25h1.5L12 17z" />
     <path d="M16 14v.5" />
@@ -53,6 +57,9 @@
     <header class="brand">
       <div class="brand-logo">K9</div>
       <span class="brand-name">Dog Taxi</span>
+      <button type="button" class="icon-btn brand-settings" id="settingsBtn" aria-label="Settings" data-tooltip="Settings">
+        <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#icon-settings" /></svg>
+      </button>
     </header>
 
     <nav class="tabs" role="tablist">
@@ -135,6 +142,11 @@
   <!-- Add dog sheet -->
   <div id="addOverlay" class="overlay" hidden>
     <div class="sheet" id="addSheet" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Settings sheet -->
+  <div id="settingsOverlay" class="overlay" hidden>
+    <div class="sheet" id="settingsSheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle"></div>
   </div>
 
   <!-- Toast -->
