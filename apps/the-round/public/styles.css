@@ -1275,6 +1275,34 @@ h1, h2, p { margin: 0; }
 .route-summary-sep { color: var(--muted); margin: 0 4px; }
 .route-summary-detail { color: var(--muted); }
 .route-summary-detail.is-warning { color: var(--keysafe-ink); margin-top: 4px; }
+.route-summary-detail.is-error { color: var(--danger); }
+
+.route-optimise-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+.route-optimise-actions:first-child { margin-top: 0; }
+.route-optimise-btn { color: var(--teal); font-weight: 600; margin-right: -8px; margin-bottom: -6px; }
+.route-optimise-btn:hover { background: rgba(15, 118, 110, 0.1); color: var(--teal); }
+.route-optimise {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(15, 118, 110, 0.18);
+}
+.route-optimise-title { font-size: 14px; line-height: 20px; }
+.route-optimise-title strong { font-weight: 600; color: #b45309; }
+.route-optimise-list {
+  margin: 6px 0 0;
+  padding-left: 22px;
+  columns: 2;
+  column-gap: 16px;
+}
+.route-optimise-list li { break-inside: avoid; }
+.route-optimise-list li.is-moved { color: #b45309; font-weight: 500; }
+.route-optimise-accept { padding: 6px 12px; font-size: 13px; line-height: 18px; }
 
 .field-hint {
   margin: 6px 0 0;

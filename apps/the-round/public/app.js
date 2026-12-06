@@ -69,6 +69,7 @@
     placingDogId: null, // set while "Place on map" waits for a click
     settings: null, // { base, daycare, departures } from api/settings
     routes: {}, // runId → { key, status: 'loading'|'ok'|'error', data, error }
+    optimise: {}, // runId → suggested order: { key, status, data, error }
   };
 
   // -------------------------------------------------------------------
@@ -1340,11 +1341,142 @@
         <strong>${formatMiles(d.distanceMeters)}</strong>
       </div>
       <div class="route-summary-detail">${details}</div>
-      ${skipped.length ? `<div class="route-summary-detail is-warning">Not in the route (no map pin): ${skipped.join(", ")}</div>` : ""}`;
+      ${skipped.length ? `<div class="route-summary-detail is-warning">Not in the route (no map pin): ${skipped.join(", ")}</div>` : ""}
+      ${optimiseHtml(run)}`;
   }
 
   function routeSummaryHtml(run) {
     return `<div class="route-summary" data-route-for="${run.id}" aria-live="polite">${routeSummaryInner(run)}</div>`;
+  }
+
+  // -------------------------------------------------------------------
+  // Optimise order: on demand only (Google bills optimised routes at the
+  // higher "Advanced" rate). Asks Routes for the quickest order of the
+  // same stops, then shows what it would save; Accept saves that order.
+  // A suggestion is dropped as soon as the round changes under it.
+  // -------------------------------------------------------------------
+  const OPTIMISE_MIN_SAVING_SECONDS = 30;
+  const OPTIMISE_MIN_SAVING_METRES = 160; // ~0.1 mi
+
+  /** Stops Google is free to reorder (dogs between the fixed ends). */
+  function reorderableStops(run) {
+    const s = state.settings || {};
+    const stops = [];
+    run.dogIds.map(dogById).filter(hasLocation).forEach((dog) => {
+      const prev = stops[stops.length - 1];
+      if (!prev || metresBetween(prev, dog) > 10) stops.push(dog);
+    });
+    let n = stops.length;
+    if (!hasLocation(run.kind === "dropoff" ? s.daycare : s.base)) n -= 1;
+    if (!hasLocation(run.kind === "dropoff" ? s.base : s.daycare)) n -= 1;
+    return n;
+  }
+
+  function currentOptimise(run) {
+    const o = state.optimise[run.id];
+    return o && o.key === routeKeyFor(run) ? o : null;
+  }
+
+  function optimiseSaving(run, o) {
+    const current = state.routes[run.id] && state.routes[run.id].data;
+    if (!current || !o || o.status !== "ok") return null;
+    const sameOrder = o.data.orderedDogIds.join() === run.dogIds.join();
+    const seconds = current.durationSeconds - o.data.durationSeconds;
+    const metres = current.distanceMeters - o.data.distanceMeters;
+    const better = !sameOrder && (seconds >= OPTIMISE_MIN_SAVING_SECONDS ||
+      (seconds >= 0 && metres >= OPTIMISE_MIN_SAVING_METRES));
+    return { seconds, metres, better };
+  }
+
+  function optimiseHtml(run) {
+    const route = state.routes[run.id];
+    if (!route || route.status !== "ok") return "";
+    const o = currentOptimise(run);
+    if (!o) {
+      if (reorderableStops(run) < 2) return "";
+      return `<div class="route-optimise-actions">
+        <button type="button" class="text-btn route-optimise-btn" data-action="optimise-route" data-run-id="${run.id}">Optimise order</button>
+      </div>`;
+    }
+    if (o.status === "loading") {
+      return `<div class="route-optimise"><div class="route-summary-detail">Finding the quickest order…</div></div>`;
+    }
+    if (o.status === "error") {
+      return `<div class="route-optimise">
+        <div class="route-summary-detail is-error">${escapeHtml(o.error)}</div>
+        <div class="route-optimise-actions">
+          <button type="button" class="text-btn" data-action="dismiss-optimised" data-run-id="${run.id}">Dismiss</button>
+        </div>
+      </div>`;
+    }
+    const saving = optimiseSaving(run, o);
+    if (!saving || !saving.better) {
+      return `<div class="route-optimise">
+        <div class="route-optimise-title">This order is already the quickest.</div>
+        <div class="route-optimise-actions">
+          <button type="button" class="text-btn" data-action="dismiss-optimised" data-run-id="${run.id}">OK</button>
+        </div>
+      </div>`;
+    }
+    const parts = [];
+    if (saving.seconds >= OPTIMISE_MIN_SAVING_SECONDS) parts.push(formatDuration(saving.seconds));
+    if (saving.metres >= OPTIMISE_MIN_SAVING_METRES) parts.push(formatMiles(saving.metres));
+    else if (saving.metres < -OPTIMISE_MIN_SAVING_METRES) parts.push(`${formatMiles(-saving.metres)} longer`);
+    const names = o.data.orderedDogIds
+      .filter((id) => !o.data.skipped.includes(id))
+      .map((id) => {
+        const dog = dogById(id);
+        const moved = run.dogIds.indexOf(id) !== o.data.orderedDogIds.indexOf(id);
+        return `<li${moved ? ' class="is-moved"' : ""}>${escapeHtml(dog ? dog.name : "Dog")}</li>`;
+      }).join("");
+    return `<div class="route-optimise">
+      <div class="route-optimise-title">Suggested order saves <strong>${parts.join(" · ")}</strong></div>
+      <div class="route-summary-detail">${formatDuration(o.data.durationSeconds)} · ${formatMiles(o.data.distanceMeters)} — shown in orange on the map</div>
+      <ol class="route-optimise-list">${names}</ol>
+      <div class="route-optimise-actions">
+        <button type="button" class="text-btn" data-action="dismiss-optimised" data-run-id="${run.id}">Dismiss</button>
+        <button type="button" class="btn-primary route-optimise-accept" data-action="accept-optimised" data-run-id="${run.id}">Use this order</button>
+      </div>
+    </div>`;
+  }
+
+  async function optimiseRoute(runId) {
+    const run = runById(runId);
+    if (!run) return;
+    const key = routeKeyFor(run);
+    state.optimise[run.id] = { key, status: "loading" };
+    updateRouteSummary(run);
+    try {
+      const data = await api.planRoute({ kind: run.kind, date: run.date, dogIds: run.dogIds, optimize: true });
+      if (!state.optimise[run.id] || state.optimise[run.id].key !== key) return; // dismissed or changed
+      state.optimise[run.id] = { key, status: "ok", data };
+    } catch (err) {
+      if (!state.optimise[run.id] || state.optimise[run.id].key !== key) return;
+      state.optimise[run.id] = { key, status: "error", error: err.message || "Couldn't optimise the route" };
+    }
+    updateRouteSummary(run);
+    renderMap();
+  }
+
+  function dismissOptimised(runId) {
+    const run = runById(runId);
+    delete state.optimise[runId];
+    if (run) updateRouteSummary(run);
+    renderMap();
+  }
+
+  function acceptOptimised(runId) {
+    const run = runById(runId);
+    const o = run && currentOptimise(run);
+    if (!o || o.status !== "ok") return;
+    const saving = optimiseSaving(run, o);
+    run.dogIds = o.data.orderedDogIds.slice();
+    delete state.optimise[run.id];
+    // The optimised route is the new current route: no second lookup.
+    state.routes[run.id] = { key: routeKeyFor(run), status: "ok", data: o.data };
+    renderRounds();
+    saveRunStops(run);
+    toast(saving && saving.seconds >= 60 ? `New order saves ${formatDuration(saving.seconds)}` : "Stops reordered");
   }
 
   // Update just the summary, so an open dog picker isn't re-rendered.
@@ -1365,7 +1497,7 @@
   // The view only re-fits when what's shown changes, not on every redraw.
   // The browser key comes from api/maps-config after sign-in.
   // -------------------------------------------------------------------
-  const mapState = { map: null, Marker: null, markers: [], line: null, fitKey: null, pending: false };
+  const mapState = { map: null, Marker: null, markers: [], line: null, altLine: null, fitKey: null, pending: false };
   const SAME_PLACE_METRES = 25;
 
   function hasLocation(dog) {
@@ -1533,6 +1665,8 @@
     mapState.markers = [];
     if (mapState.line) mapState.line.setMap(null);
     mapState.line = null;
+    if (mapState.altLine) mapState.altLine.setMap(null);
+    mapState.altLine = null;
   }
 
   function drawMap() {
@@ -1558,7 +1692,23 @@
         strokeOpacity: planned.status === "loading" ? 0.35 : 0.85,
         strokeWeight: 5,
       });
-    } else if (route && points.length > 1) {
+    }
+    // Suggested (optimised) order, drawn over the current route while the
+    // suggestion is open.
+    const suggestion = run && currentOptimise(run);
+    if (suggestion && suggestion.status === "ok" && optimiseSaving(run, suggestion)?.better) {
+      if (mapState.line) mapState.line.setOptions({ strokeOpacity: 0.35 });
+      mapState.altLine = new google.maps.Polyline({
+        map: mapState.map,
+        path: suggestion.data.path.map(([lng, lat]) => ({ lat, lng })),
+        clickable: false,
+        strokeColor: "#d97706",
+        strokeOpacity: 0.9,
+        strokeWeight: 4,
+        zIndex: 2,
+      });
+    }
+    if (!roadPath && route && points.length > 1) {
       mapState.line = new google.maps.Polyline({
         map: mapState.map,
         path: points,
@@ -1819,6 +1969,9 @@
         case "edit-round": return openRoundSheet(runId);
         case "delete-round": return deleteRound(runId);
         case "pick-dog": return pickDog(dogId);
+        case "optimise-route": return optimiseRoute(runId);
+        case "accept-optimised": return acceptOptimised(runId);
+        case "dismiss-optimised": return dismissOptimised(runId);
         case "toggle-picker":
           e.preventDefault();
           if (state.picker.open) closePicker();
