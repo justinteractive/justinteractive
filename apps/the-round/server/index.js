@@ -128,15 +128,22 @@ app.use(express.json());
 // references, and app.js's fetch() calls use relative "api/..." paths.
 app.use(express.static(PUBLIC_DIR));
 app.use("/uploads", express.static(UPLOADS_DIR));
-// Leaflet (map library) served from node_modules, also behind auth.
-app.use(
-  "/vendor/leaflet",
-  express.static(path.join(__dirname, "..", "node_modules", "leaflet", "dist"))
-);
 
 app.use("/api/dogs", dogsRouter);
 app.use("/api/runs", runsRouter);
 app.use("/api/settings", settingsRouter);
+
+// Google Maps JavaScript API settings for the page. The browser key is
+// public by design (restricted by website in Google Cloud); it is handed out
+// only after sign-in so it isn't sitting in the source. The server key never
+// leaves the server.
+app.get("/api/maps-config", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({
+    browserKey: process.env.GOOGLE_MAPS_BROWSER_KEY || "",
+    mapId: process.env.GOOGLE_MAPS_MAP_ID || "",
+  });
+});
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Not found" });

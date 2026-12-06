@@ -51,6 +51,7 @@
     placeBanner: document.getElementById("placeBanner"),
     placeBannerText: document.getElementById("placeBannerText"),
     placeCancelBtn: document.getElementById("placeCancelBtn"),
+    mapMessage: document.getElementById("mapMessage"),
   };
 
   // -------------------------------------------------------------------
@@ -1027,7 +1028,7 @@
         <span class="field-label">Map location</span>
         <div class="location-row">
           <span id="locationStatus">${locationStatusText(dog)}</span>
-          <button type="button" class="btn-secondary map-only" id="placeOnMapBtn">${hasLocation(dog) ? "Move pin" : "Place on map"}</button>
+          <button type="button" class="btn-secondary" id="placeOnMapBtn">${hasLocation(dog) ? "Move pin" : "Place on map"}</button>
         </div>
       </div>
       <div class="field-group">
@@ -1227,16 +1228,19 @@
 
 
   // -------------------------------------------------------------------
-  // Map (Leaflet + OpenStreetMap tiles)
+  // Map (Google Maps JavaScript API)
   //
   // What it shows follows the side panel:
   //   - Rounds tab, a round open: numbered pins in stop order + route line
   //   - Rounds tab, nothing open: every stop on the selected day as a dot
   //   - Dogs tab: the dogs currently listed, as dots
-  // Pins/dots can be dragged to correct a location (saved as 'manual').
+  // Base and daycare are always shown (one "K9" marker when they're the
+  // same place). Anything can be dragged to correct it (saved as 'manual').
   // The view only re-fits when what's shown changes, not on every redraw.
+  // The browser key comes from api/maps-config after sign-in.
   // -------------------------------------------------------------------
-  const mapState = { map: null, layer: null, fitKey: null, pending: false };
+  const mapState = { map: null, Marker: null, markers: [], line: null, fitKey: null, pending: false };
+  const SAME_PLACE_METRES = 25;
 
   function hasLocation(dog) {
     return typeof dog.lat === "number" && typeof dog.lng === "number";
@@ -1249,22 +1253,60 @@
     return "Located from postcode (approximate)";
   }
 
-  function initMap() {
-    if (!window.L || !els.map) return;
-    const map = L.map(els.map, { zoomControl: false }).setView(MAP_HOME.center, MAP_HOME.zoom);
-    L.control.zoom({ position: "bottomright" }).addTo(map);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    }).addTo(map);
-    mapState.map = map;
-    mapState.layer = L.layerGroup().addTo(map);
+  function showMapMessage(text) {
+    els.mapMessage.textContent = text;
+    els.mapMessage.hidden = !text;
+  }
 
-    map.on("click", (e) => {
-      if (state.placingDogId) placeDogAt(state.placingDogId, e.latlng);
+  function loadGoogleMaps(key) {
+    return new Promise((resolve, reject) => {
+      const callback = "__theRoundMapsReady";
+      window[callback] = resolve;
+      // Google calls this when the key is rejected (e.g. wrong website).
+      window.gm_authFailure = () => {
+        els.map.hidden = true; // hide Google's own error box under ours
+        showMapMessage("Google Maps refused the browser key. In Google Cloud, check the key allows the Maps JavaScript API and this website.");
+      };
+      const script = document.createElement("script");
+      script.src =
+        "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(key) +
+        "&v=weekly&loading=async&libraries=marker&callback=" + callback;
+      script.async = true;
+      script.onerror = () => reject(new Error("Couldn't load Google Maps"));
+      document.head.appendChild(script);
     });
-    // The map is hidden on narrow screens; recalc size when it comes back.
-    window.addEventListener("resize", debounce(() => map.invalidateSize(), 150));
+  }
+
+  async function initMap() {
+    if (!els.map) return;
+    try {
+      const config = await request("api/maps-config", undefined, "Couldn't load map settings");
+      if (!config.browserKey) {
+        showMapMessage("Map unavailable: no Google Maps browser key is set.");
+        return;
+      }
+      await loadGoogleMaps(config.browserKey);
+      const { Map } = await google.maps.importLibrary("maps");
+      const { AdvancedMarkerElement } = await google.maps.importLibrary("marker");
+      mapState.Marker = AdvancedMarkerElement;
+      mapState.map = new Map(els.map, {
+        center: { lat: MAP_HOME.center[0], lng: MAP_HOME.center[1] },
+        zoom: MAP_HOME.zoom,
+        mapId: config.mapId || "DEMO_MAP_ID",
+        disableDefaultUI: true,
+        zoomControl: true,
+        zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_BOTTOM },
+        fullscreenControl: true,
+        fullscreenControlOptions: { position: google.maps.ControlPosition.RIGHT_TOP },
+        clickableIcons: false,
+      });
+      mapState.map.addListener("click", (e) => {
+        if (state.placingDogId && e.latLng) placeDogAt(state.placingDogId, latLngOf(e.latLng));
+      });
+      drawMap();
+    } catch (err) {
+      showMapMessage(err.message || "Couldn't load the map");
+    }
   }
 
   // Coalesce the several renders a single click can trigger into one redraw.
@@ -1275,6 +1317,18 @@
       mapState.pending = false;
       drawMap();
     });
+  }
+
+  function latLngOf(p) {
+    return typeof p.lat === "function" ? { lat: p.lat(), lng: p.lng() } : { lat: p.lat, lng: p.lng };
+  }
+
+  function metresBetween(a, b) {
+    const rad = (x) => (x * Math.PI) / 180;
+    const dLat = rad(b.lat - a.lat);
+    const dLng = rad(b.lng - a.lng);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 2 * 6371000 * Math.asin(Math.sqrt(h));
   }
 
   function mapContents() {
@@ -1305,70 +1359,125 @@
     return { key: `day|${iso}`, stops, route: false };
   }
 
+  // Base and daycare as markers to draw: one combined marker when they're
+  // effectively the same place.
+  function placeMarkers() {
+    const s = state.settings || {};
+    const base = s.base && hasLocation(s.base) ? s.base : null;
+    const daycare = s.daycare && hasLocation(s.daycare) ? s.daycare : null;
+    if (base && daycare && metresBetween(base, daycare) <= SAME_PLACE_METRES) {
+      return [{ keys: ["base", "daycare"], text: "K9", label: "Base & daycare", at: base }];
+    }
+    const out = [];
+    if (base) out.push({ keys: ["base"], text: "B", label: "Base", at: base });
+    if (daycare) out.push({ keys: ["daycare"], text: "D", label: "Daycare", at: daycare });
+    return out;
+  }
+
+  function markerContent(className, text) {
+    const el = document.createElement("div");
+    el.className = className;
+    if (text) el.textContent = text;
+    // Advanced markers anchor at bottom-centre; centre our round pins instead.
+    const wrap = document.createElement("div");
+    wrap.className = "map-marker-centre";
+    wrap.appendChild(el);
+    return wrap;
+  }
+
+  function addMarker({ position, content, title, zIndex, onClick, onDragEnd }) {
+    const marker = new mapState.Marker({
+      map: mapState.map,
+      position,
+      content,
+      title,
+      zIndex,
+      gmpDraggable: true,
+      gmpClickable: true,
+    });
+    marker.addEventListener("gmp-click", () => {
+      if (!state.placingDogId) onClick();
+    });
+    marker.addListener("dragend", () => onDragEnd(latLngOf(marker.position)));
+    mapState.markers.push(marker);
+  }
+
+  function clearMap() {
+    mapState.markers.forEach((m) => (m.map = null));
+    mapState.markers = [];
+    if (mapState.line) mapState.line.setMap(null);
+    mapState.line = null;
+  }
+
   function drawMap() {
+    if (!mapState.map) return;
     const { key, stops, route } = mapContents();
-    mapState.layer.clearLayers();
+    clearMap();
 
     const located = stops.filter((s) => hasLocation(s.dog));
-    const points = located.map((s) => [s.dog.lat, s.dog.lng]);
+    const points = located.map((s) => ({ lat: s.dog.lat, lng: s.dog.lng }));
 
+    // Straight line in stop order (real roads come with routing).
     if (route && points.length > 1) {
-      L.polyline(points, { color: "#0f766e", weight: 3, opacity: 0.7, dashArray: "6 6", interactive: false })
-        .addTo(mapState.layer);
+      mapState.line = new google.maps.Polyline({
+        map: mapState.map,
+        path: points,
+        clickable: false,
+        strokeColor: "#0f766e",
+        strokeOpacity: 0.8,
+        strokeWeight: 4,
+      });
     }
 
     located.forEach(({ dog, number }) => {
-      const icon = number
-        ? L.divIcon({ className: "", html: `<div class="map-pin">${number}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] })
-        : L.divIcon({ className: "", html: `<div class="map-dot${dog.archived ? " is-archived" : ""}"></div>`, iconSize: [14, 14], iconAnchor: [7, 7] });
-      const marker = L.marker([dog.lat, dog.lng], {
-        icon,
-        draggable: true,
-        keyboard: false,
-        zIndexOffset: number ? 1000 - number : 0,
+      addMarker({
+        position: { lat: dog.lat, lng: dog.lng },
+        content: number
+          ? markerContent("map-pin", String(number))
+          : markerContent(`map-dot${dog.archived ? " is-archived" : ""}`),
+        title: dog.name,
+        zIndex: number ? 1000 - number : 1,
+        onClick: () => openDetailSheet(dog.id),
+        onDragEnd: (latlng) => moveDogPin(dog.id, latlng),
       });
-      marker.bindTooltip(escapeHtml(dog.name), { direction: "top", offset: [0, number ? -14 : -7] });
-      marker.on("click", () => {
-        if (!state.placingDogId) openDetailSheet(dog.id);
-      });
-      marker.on("dragend", () => moveDogPin(dog.id, marker.getLatLng()));
-      marker.addTo(mapState.layer);
     });
 
-    // Base and daycare are always shown; drag to correct them.
-    const placePoints = [];
-    [["base", "B", "Base"], ["daycare", "D", "Daycare"]].forEach(([key, letter, label]) => {
-      const place = state.settings && state.settings[key];
-      if (!place || !hasLocation(place)) return;
-      placePoints.push([place.lat, place.lng]);
-      const marker = L.marker([place.lat, place.lng], {
-        icon: L.divIcon({ className: "", html: `<div class="map-place">${letter}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
-        draggable: true,
-        keyboard: false,
-        zIndexOffset: 2000,
+    const places = placeMarkers();
+    places.forEach((p) => {
+      addMarker({
+        position: { lat: p.at.lat, lng: p.at.lng },
+        content: markerContent(`map-place${p.text.length > 1 ? " is-wide" : ""}`, p.text),
+        title: p.label,
+        zIndex: 2000,
+        onClick: openSettingsSheet,
+        onDragEnd: (latlng) => movePlacePin(p.keys, p.label, latlng),
       });
-      marker.bindTooltip(label, { direction: "top", offset: [0, -14] });
-      marker.on("click", () => {
-        if (!state.placingDogId) openSettingsSheet();
-      });
-      marker.on("dragend", () => movePlacePin(key, label, marker.getLatLng()));
-      marker.addTo(mapState.layer);
     });
     // An open round's view includes base and daycare (its start/end points).
-    if (route) points.push(...placePoints);
+    if (route) places.forEach((p) => points.push({ lat: p.at.lat, lng: p.at.lng }));
 
-    if (key !== mapState.fitKey) {
+    if (key !== mapState.fitKey && points.length) {
       mapState.fitKey = key;
-      if (points.length === 1) mapState.map.setView(points[0], Math.max(mapState.map.getZoom(), 14));
-      else if (points.length > 1) mapState.map.fitBounds(points, { padding: [48, 48], maxZoom: 15 });
+      if (points.length === 1) {
+        mapState.map.setCenter(points[0]);
+        mapState.map.setZoom(Math.max(mapState.map.getZoom(), 14));
+      } else {
+        const bounds = new google.maps.LatLngBounds();
+        points.forEach((p) => bounds.extend(p));
+        mapState.map.fitBounds(bounds, 56);
+        google.maps.event.addListenerOnce(mapState.map, "idle", () => {
+          if (mapState.map.getZoom() > 16) mapState.map.setZoom(16);
+        });
+      }
     }
   }
 
+  function roundCoords(latlng) {
+    return { lat: Number(latlng.lat.toFixed(6)), lng: Number(latlng.lng.toFixed(6)) };
+  }
+
   async function saveDogLocation(dogId, latlng) {
-    const updated = await api.patchDog(dogId, {
-      lat: Number(latlng.lat.toFixed(6)),
-      lng: Number(latlng.lng.toFixed(6)),
-    });
+    const updated = await api.patchDog(dogId, roundCoords(latlng));
     return replaceDog(updated);
   }
 
@@ -1382,11 +1491,12 @@
     renderMap();
   }
 
-  async function movePlacePin(key, label, latlng) {
+  async function movePlacePin(keys, label, latlng) {
+    const coords = roundCoords(latlng);
     try {
-      state.settings = await api.patchSettings({
-        [key]: { lat: Number(latlng.lat.toFixed(6)), lng: Number(latlng.lng.toFixed(6)) },
-      });
+      const payload = {};
+      keys.forEach((k) => (payload[k] = coords));
+      state.settings = await api.patchSettings(payload);
       toast(`${label} pin moved`);
     } catch (err) {
       toast(err.message || "Failed to move pin");
@@ -1402,16 +1512,19 @@
     if (!dog || !mapState.map) return;
     state.placingDogId = dogId;
     els.detailOverlay.hidden = true;
-    els.placeBannerText.textContent = `Click the map to place ${dog.name}`;
+    els.placeBannerText.textContent = `Tap the map to place ${dog.name}`;
     els.placeBanner.hidden = false;
-    els.map.classList.add("is-placing");
-    if (hasLocation(dog)) mapState.map.setView([dog.lat, dog.lng], Math.max(mapState.map.getZoom(), 15));
+    mapState.map.setOptions({ draggableCursor: "crosshair" });
+    if (hasLocation(dog)) {
+      mapState.map.setCenter({ lat: dog.lat, lng: dog.lng });
+      mapState.map.setZoom(Math.max(mapState.map.getZoom(), 16));
+    }
   }
 
   function stopPlacing() {
     state.placingDogId = null;
     els.placeBanner.hidden = true;
-    els.map.classList.remove("is-placing");
+    if (mapState.map) mapState.map.setOptions({ draggableCursor: null });
     if (els.detailSheet.innerHTML) els.detailOverlay.hidden = false;
   }
 
@@ -1430,7 +1543,6 @@
     }
     stopPlacing();
   }
-
 
   // -------------------------------------------------------------------
   // Settings sheet: base + daycare addresses (start/end of every run) and

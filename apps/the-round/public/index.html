@@ -8,7 +8,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -120,6 +119,7 @@
   <!-- ============ Map ============ -->
   <main class="map-area" aria-label="Map">
     <div id="map" class="map"></div>
+    <p id="mapMessage" class="map-message" hidden></p>
     <div id="placeBanner" class="place-banner" hidden>
       <span id="placeBannerText"></span>
       <button type="button" class="btn-secondary" id="placeCancelBtn">Cancel</button>
@@ -154,7 +154,6 @@
 
 </div>
 
-<script src="vendor/leaflet/leaflet.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
