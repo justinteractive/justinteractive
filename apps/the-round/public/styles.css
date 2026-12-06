@@ -1255,3 +1255,29 @@ h1, h2, p { margin: 0; }
 }
 
 .map[hidden] { display: none; }
+
+/* ---------------------------------------------------------------------
+   Route summary (open round)
+--------------------------------------------------------------------- */
+.route-summary {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--teal-tint);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 18px;
+}
+.route-summary-main { font-size: 15px; line-height: 22px; }
+.route-summary-main strong { font-weight: 600; }
+.route-summary-main.is-muted { color: var(--muted); font-size: 13px; }
+.route-summary-main.is-error { color: var(--danger); font-size: 13px; }
+.route-summary-main.is-updating { opacity: 0.55; }
+.route-summary-sep { color: var(--muted); margin: 0 4px; }
+.route-summary-detail { color: var(--muted); }
+.route-summary-detail.is-warning { color: var(--keysafe-ink); margin-top: 4px; }
+
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}

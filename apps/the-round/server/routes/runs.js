@@ -1,6 +1,7 @@
 const express = require("express");
 const crypto = require("crypto");
 const db = require("../db");
+const { plan, RouteError } = require("../routing");
 
 const router = express.Router();
 
@@ -10,6 +11,12 @@ function deriveColor(title) {
   if (/\bam\b/i.test(title)) return "am";
   if (/\bpm\b/i.test(title)) return "pm";
   return "neutral";
+}
+
+const KINDS = ["collection", "dropoff"];
+
+function defaultKind(title) {
+  return deriveColor(title) === "pm" ? "dropoff" : "collection";
 }
 
 function stopsForRun(runId) {
@@ -27,6 +34,7 @@ function runRowToApi(row) {
     title: row.title,
     date: row.date,
     color: deriveColor(row.title),
+    kind: row.kind === "dropoff" ? "dropoff" : "collection",
     dogIds: stopsForRun(row.id),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -50,17 +58,42 @@ router.post("/", (req, res) => {
   if (!date || !DATE_RE.test(date)) {
     return res.status(400).json({ error: "date must be in YYYY-MM-DD format" });
   }
+  const kind = (req.body && req.body.kind) || defaultKind(title);
+  if (!KINDS.includes(kind)) {
+    return res.status(400).json({ error: "kind must be collection or dropoff" });
+  }
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
 
   db.prepare(
-    `INSERT INTO runs (id, title, date, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(id, title.trim(), date, now, now);
+    `INSERT INTO runs (id, title, date, kind, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(id, title.trim(), date, kind, now, now);
 
   const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
   res.status(201).json(runRowToApi(row));
+});
+
+// POST /api/runs/route  { kind, date, dogIds, optimize? }
+// Driving route for a stop order (the client sends its current order, so a
+// reorder that's still saving is routed correctly).
+router.post("/route", async (req, res, next) => {
+  try {
+    const { kind, date, dogIds, optimize } = req.body || {};
+    if (!KINDS.includes(kind)) return res.status(400).json({ error: "kind must be collection or dropoff" });
+    if (!date || !DATE_RE.test(date)) return res.status(400).json({ error: "date must be in YYYY-MM-DD format" });
+    if (!Array.isArray(dogIds) || !dogIds.every((id) => typeof id === "string")) {
+      return res.status(400).json({ error: "dogIds must be an array of ids" });
+    }
+    res.json(await plan({ kind, date, dogIds, optimize: !!optimize }));
+  } catch (err) {
+    if (err instanceof RouteError) {
+      console.warn("[the-round] Route failed:", err.message);
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
 });
 
 // GET /api/runs/:id
@@ -75,7 +108,7 @@ router.patch("/:id", (req, res) => {
   const existing = db.prepare("SELECT * FROM runs WHERE id = ?").get(req.params.id);
   if (!existing) return res.status(404).json({ error: "Run not found" });
 
-  const { title, date } = req.body || {};
+  const { title, date, kind } = req.body || {};
   const updates = [];
   const values = { id: req.params.id, updatedAt: new Date().toISOString() };
 
@@ -90,6 +123,13 @@ router.patch("/:id", (req, res) => {
     }
     updates.push("date = @date");
     values.date = date;
+  }
+  if (kind !== undefined) {
+    if (!KINDS.includes(kind)) {
+      return res.status(400).json({ error: "kind must be collection or dropoff" });
+    }
+    updates.push("kind = @kind");
+    values.kind = kind;
   }
   if (updates.length === 0) {
     return res.status(400).json({ error: "No updatable fields provided" });

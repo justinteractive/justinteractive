@@ -68,6 +68,7 @@
     picker: { runId: null, query: "", open: false, activeIndex: 0 },
     placingDogId: null, // set while "Place on map" waits for a click
     settings: null, // { base, daycare, departures } from api/settings
+    routes: {}, // runId → { key, status: 'loading'|'ok'|'error', data, error }
   };
 
   // -------------------------------------------------------------------
@@ -155,6 +156,8 @@
   const api = {
     getDogs: () => request("api/dogs?includeArchived=true", undefined, "Failed to load dogs"),
     createDog: (payload) => request("api/dogs", jsonOptions("POST", payload)),
+    planRoute: (payload) =>
+      request("api/runs/route", jsonOptions("POST", payload), "Couldn't work out the route"),
     getSettings: () => request("api/settings", undefined, "Failed to load settings"),
     patchSettings: (payload) =>
       request("api/settings", jsonOptions("PATCH", payload), "Failed to save settings"),
@@ -281,6 +284,11 @@
   }
 
   const SEX_OPTIONS = [["M", "Male"], ["F", "Female"]];
+  const KIND_OPTIONS = [["collection", "Collection"], ["dropoff", "Drop-off"]];
+
+  function kindHint(kind) {
+    return kind === "dropoff" ? "Daycare → dogs → base" : "Base → dogs → daycare";
+  }
   const SIZE_OPTIONS = [["S", "Small"], ["M", "Medium"], ["L", "Large"]];
 
   function sizeLabel(size) {
@@ -435,7 +443,11 @@
     syncUrl();
     const runs = runsForDate(toISODate(state.selectedDate));
     els.roundCards.innerHTML = runs.map(roundCardHtml).join("");
-    if (state.expandedRunId) renderPickerMenu();
+    if (state.expandedRunId) {
+      renderPickerMenu();
+      const run = runById(state.expandedRunId);
+      if (run) ensureRoute(run);
+    }
     renderMap();
   }
 
@@ -485,6 +497,7 @@
       <article class="round-card is-expanded" data-run-id="${run.id}">
         ${header}
         <div class="round-body">
+          ${dogs.length ? routeSummaryHtml(run) : ""}
           <div class="dog-picker">
             <label class="search-field">
               <img src="icons/search.svg" width="18" height="18" alt="" />
@@ -889,6 +902,11 @@
           </div>
         </div>
         </div>
+        <div class="field-group">
+          <span class="field-label" id="roundKindLabel">Type</span>
+          ${toggleGroupHtml("roundKind", "Round type", KIND_OPTIONS, run ? run.kind : (time === "PM" ? "dropoff" : "collection"))}
+          <p class="field-hint" id="roundKindHint">${kindHint(run ? run.kind : (time === "PM" ? "dropoff" : "collection"))}</p>
+        </div>
         <div class="sheet-actions">
           <button type="submit" class="btn-primary">${run ? "Save" : "Create round"}</button>
         </div>
@@ -896,6 +914,19 @@
     `;
 
     els.roundSheet.querySelector("[data-action='close']").addEventListener("click", closeRoundSheet);
+    // AM usually means collection and PM drop-off; picking a time sets the
+    // type to match, and the type can still be changed afterwards.
+    const setKind = (kind) => {
+      const input = els.roundSheet.querySelector(`input[name='roundKind'][value='${kind}']`);
+      if (input) input.checked = true;
+      els.roundSheet.querySelector("#roundKindHint").textContent = kindHint(kind);
+    };
+    els.roundSheet.querySelectorAll("input[name='roundTime']").forEach((input) =>
+      input.addEventListener("change", () => setKind(input.value === "PM" ? "dropoff" : "collection"))
+    );
+    els.roundSheet.querySelectorAll("input[name='roundKind']").forEach((input) =>
+      input.addEventListener("change", () => setKind(input.value))
+    );
     const dateInput = els.roundSheet.querySelector("#roundDate");
     els.roundSheet.querySelector("#roundDateBtn").addEventListener("click", () => {
       if (dateInput.showPicker) dateInput.showPicker();
@@ -934,13 +965,14 @@
       // The server derives the AM/PM colour from the title, so the title
       // stays "<driver> <time>".
       const newTitle = checked ? `${driver} ${checked.value}` : driver;
+      const kind = els.roundSheet.querySelector("input[name='roundKind']:checked").value;
       try {
         let saved;
         if (run) {
-          saved = await api.patchRun(run.id, { title: newTitle, date: newDate });
+          saved = await api.patchRun(run.id, { title: newTitle, date: newDate, kind });
           Object.assign(run, saved);
         } else {
-          saved = await api.createRun({ title: newTitle, date: newDate });
+          saved = await api.createRun({ title: newTitle, date: newDate, kind });
           state.runs.push(saved);
         }
         closeRoundSheet();
@@ -1227,6 +1259,100 @@
   }
 
 
+
+  // -------------------------------------------------------------------
+  // Route for the open round: driving route in the current stop order
+  // (Google Routes via api/runs/route), with total time and distance.
+  // Re-planned whenever anything it depends on changes: stops, their
+  // order, pins, the run's type/date, or base/daycare.
+  // -------------------------------------------------------------------
+  function routeKeyFor(run) {
+    const s = state.settings || {};
+    const at = (p) => (p && hasLocation(p) ? [p.lat, p.lng] : null);
+    return JSON.stringify([
+      run.kind, run.date,
+      run.dogIds.map((id) => [id, at(dogById(id))]),
+      at(s.base), at(s.daycare), s.departures,
+    ]);
+  }
+
+  const routeTimers = {};
+  function ensureRoute(run) {
+    if (!run.dogIds.length) return;
+    const key = routeKeyFor(run);
+    const current = state.routes[run.id];
+    if (current && current.key === key) return;
+    state.routes[run.id] = { key, status: "loading", data: current && current.data };
+    updateRouteSummary(run);
+    clearTimeout(routeTimers[run.id]);
+    // Short pause so a burst of edits (dragging, adding several dogs) only
+    // plans once.
+    routeTimers[run.id] = setTimeout(async () => {
+      try {
+        const data = await api.planRoute({ kind: run.kind, date: run.date, dogIds: run.dogIds });
+        if (state.routes[run.id] && state.routes[run.id].key !== key) return; // superseded
+        state.routes[run.id] = { key, status: "ok", data };
+      } catch (err) {
+        if (state.routes[run.id] && state.routes[run.id].key !== key) return;
+        state.routes[run.id] = { key, status: "error", error: err.message || "Couldn't work out the route" };
+      }
+      updateRouteSummary(run);
+      renderMap();
+    }, 400);
+  }
+
+  function formatDuration(totalSeconds) {
+    const mins = Math.max(1, Math.round(totalSeconds / 60));
+    if (mins < 60) return `${mins} min`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `${h} hr ${m} min` : `${h} hr`;
+  }
+
+  function formatMiles(metres) {
+    const miles = metres / 1609.344;
+    return `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi`;
+  }
+
+  function routeSummaryInner(run) {
+    const route = state.routes[run.id];
+    if (!route || (route.status === "loading" && !route.data)) {
+      return `<div class="route-summary-main is-muted">Working out the route…</div>`;
+    }
+    if (route.status === "error") {
+      return `<div class="route-summary-main is-error">${escapeHtml(route.error)}</div>`;
+    }
+    const d = route.data;
+    const traffic = d.durationSeconds - d.staticDurationSeconds;
+    const when = d.departure
+      ? `leaves ${new Date(d.departure).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" })}`
+      : "leaving now";
+    const details = [
+      `${escapeHtml(d.start)} → ${escapeHtml(d.end)}`,
+      when,
+      traffic >= 180 ? `incl. ${formatDuration(traffic)} of traffic` : "",
+    ].filter(Boolean).join(" · ");
+    const skipped = d.skipped.map(dogById).filter(Boolean).map((dog) => escapeHtml(dog.name));
+    return `
+      <div class="route-summary-main${route.status === "loading" ? " is-updating" : ""}">
+        <strong>${formatDuration(d.durationSeconds)}</strong>
+        <span class="route-summary-sep">·</span>
+        <strong>${formatMiles(d.distanceMeters)}</strong>
+      </div>
+      <div class="route-summary-detail">${details}</div>
+      ${skipped.length ? `<div class="route-summary-detail is-warning">Not in the route (no map pin): ${skipped.join(", ")}</div>` : ""}`;
+  }
+
+  function routeSummaryHtml(run) {
+    return `<div class="route-summary" data-route-for="${run.id}" aria-live="polite">${routeSummaryInner(run)}</div>`;
+  }
+
+  // Update just the summary, so an open dog picker isn't re-rendered.
+  function updateRouteSummary(run) {
+    const el = els.roundCards.querySelector(`[data-route-for="${run.id}"]`);
+    if (el) el.innerHTML = routeSummaryInner(run);
+  }
+
   // -------------------------------------------------------------------
   // Map (Google Maps JavaScript API)
   //
@@ -1417,15 +1543,29 @@
     const located = stops.filter((s) => hasLocation(s.dog));
     const points = located.map((s) => ({ lat: s.dog.lat, lng: s.dog.lng }));
 
-    // Straight line in stop order (real roads come with routing).
-    if (route && points.length > 1) {
+    // The driving route once it's known; until then a faint straight line
+    // in stop order.
+    const run = route ? runById(state.expandedRunId) : null;
+    if (run) ensureRoute(run); // pins or base/daycare may have moved
+    const planned = run && state.routes[run.id];
+    const roadPath = planned && planned.data && planned.data.path.length ? planned.data.path : null;
+    if (roadPath) {
+      mapState.line = new google.maps.Polyline({
+        map: mapState.map,
+        path: roadPath.map(([lng, lat]) => ({ lat, lng })),
+        clickable: false,
+        strokeColor: "#0f766e",
+        strokeOpacity: planned.status === "loading" ? 0.35 : 0.85,
+        strokeWeight: 5,
+      });
+    } else if (route && points.length > 1) {
       mapState.line = new google.maps.Polyline({
         map: mapState.map,
         path: points,
         clickable: false,
         strokeColor: "#0f766e",
-        strokeOpacity: 0.8,
-        strokeWeight: 4,
+        strokeOpacity: 0.35,
+        strokeWeight: 3,
       });
     }
 

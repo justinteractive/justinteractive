@@ -33,6 +33,24 @@ function runMigrations() {
   ensureHasKey();
   ensureSex();
   ensureLocation();
+  ensureRunKind();
+}
+
+// Run type: 'collection' (base → dogs → daycare) or 'dropoff' (daycare →
+// dogs → base). Existing runs are backfilled once from their title: "PM"
+// runs are drop-offs, everything else a collection.
+function ensureRunKind() {
+  const columns = db.pragma("table_info(runs)").map((c) => c.name);
+  if (columns.includes("kind")) return;
+  db.exec(
+    "ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'collection' CHECK (kind IN ('collection', 'dropoff'))"
+  );
+  const update = db.prepare("UPDATE runs SET kind = 'dropoff' WHERE id = ?");
+  db.transaction(() => {
+    db.prepare("SELECT id, title FROM runs").all()
+      .filter((r) => /\bpm\b/i.test(r.title))
+      .forEach((r) => update.run(r.id));
+  })();
 }
 
 // Map location per dog. location_source says where it came from:

@@ -149,3 +149,4 @@ async function locateSettingsPlaces() {
 module.exports = router;
 module.exports.locateSettingsPlaces = locateSettingsPlaces;
 module.exports.settingsToApi = settingsToApi;
+module.exports.readSetting = read;
