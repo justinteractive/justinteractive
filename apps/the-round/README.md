@@ -81,7 +81,81 @@ just a title + date.
 Request bodies (addresses, keysafe codes, notes) are **never written to
 logs** — only `method path status duration` is logged per request.
 
-## Deploying to the VDS
+## Deploying with Plesk (live setup)
+
+The VDS runs Plesk. Its **Git** feature pulls this repo on every push to
+`master` (GitHub webhook) and copies it into `httpdocs`; its **Node.js**
+feature runs The Round (Phusion Passenger) on its own subdomain. Data lives
+outside `httpdocs`, so deploys never touch it.
+
+```
+/var/www/vhosts/justinteractive.co.uk/
+├── httpdocs/                 ← Plesk Git deploys the repo here
+│   ├── out/                  ← main site (Next.js static export)
+│   └── apps/the-round/       ← Node.js application root
+│       └── docroot/          ← subdomain document root (empty on purpose)
+├── the-round-data/           ← DATA_DIR: theround.sqlite + backups/
+└── the-round-uploads/        ← UPLOADS_DIR: dog photos
+```
+
+The document root is an empty folder so that the web server has nothing to
+serve by itself: every request, static files included, goes through the
+app and its Basic Auth.
+
+### One-time setup
+
+1. **Shell for deploy actions** — Websites & Domains → justinteractive.co.uk
+   → Hosting & DNS → Hosting → *SSH access*: `/bin/bash` (not chrooted;
+   a chrooted shell can't see the site files or Node).
+2. **Subdomain** — Add subdomain `round.justinteractive.co.uk`, document
+   root `httpdocs/apps/the-round/docroot`. Then SSL/TLS → Let's Encrypt.
+3. **Data folders** — File Manager, at the top of the webspace (next to
+   `httpdocs`): create `the-round-data` and `the-round-uploads`. Upload the
+   database to `the-round-data/theround.sqlite`.
+4. **Node.js** (on the subdomain) → Enable Node.js:
+   - Node.js version: 22 (or newest offered)
+   - Application root: `/httpdocs/apps/the-round`
+   - Document root: `/httpdocs/apps/the-round/docroot`
+   - Application startup file: `server/index.js`
+   - Application mode: production
+   - Custom environment variables:
+
+     | Name | Value |
+     |---|---|
+     | `NODE_ENV` | `production` |
+     | `DATA_DIR` | `/var/www/vhosts/justinteractive.co.uk/the-round-data` |
+     | `UPLOADS_DIR` | `/var/www/vhosts/justinteractive.co.uk/the-round-uploads` |
+     | `BASIC_AUTH_USER` / `BASIC_AUTH_PASS` | strong login for the app |
+     | `GOOGLE_MAPS_SERVER_KEY` | server key (Geocoding + Routes) |
+     | `GOOGLE_MAPS_BROWSER_KEY` | browser key (Maps JS + Places) |
+     | `GOOGLE_MAPS_MAP_ID` | map ID |
+
+   Then **NPM install**, then **Restart App**.
+5. **Google browser key** — Google Cloud → Credentials → the browser key →
+   Website restrictions: add `https://round.justinteractive.co.uk/*`
+   (keep `http://localhost:4100/*` for local use).
+6. **Git → Repository Settings → Post deployment actions** (adjust the
+   Node path to the version chosen above):
+
+   ```bash
+   export PATH=/opt/plesk/node/22/bin:$PATH
+   cd /var/www/vhosts/justinteractive.co.uk/httpdocs && npm ci && npm run build
+   cd /var/www/vhosts/justinteractive.co.uk/httpdocs/apps/the-round && DATA_DIR=/var/www/vhosts/justinteractive.co.uk/the-round-data HEALTH_URL=https://round.justinteractive.co.uk/ bash scripts/deploy.sh
+   ```
+
+   `scripts/deploy.sh` reinstalls dependencies when `package-lock.json`
+   changes, backs up the database to `the-round-data/backups/` (newest 20
+   kept), and restarts the app (`tmp/restart.txt`), then checks the
+   subdomain answers.
+7. **Auto-deploy on push** — copy the *Webhook URL* from the same Plesk page
+   into GitHub → repo → Settings → Webhooks → Add webhook (content type
+   `application/json`, just the push event).
+
+Back up by hand any time (Plesk SSH Terminal):
+`cd ~/httpdocs/apps/the-round && DATA_DIR=~/the-round-data node scripts/backup-db.js`
+
+## Alternative: plain server with PM2 + Apache
+
 
 These steps run **on the server**, after this repo (or just
 `apps/the-round/`) has been pulled/copied there. This agent has no SSH/VDS
