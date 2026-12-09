@@ -89,7 +89,7 @@ router.post("/route", async (req, res, next) => {
     res.json(await plan({ kind, date, dogIds, optimize: !!optimize }));
   } catch (err) {
     if (err instanceof RouteError) {
-      console.warn("[the-round] Route failed:", err.message);
+      console.warn("[k9] Route failed:", err.message);
       return res.status(err.status).json({ error: err.message });
     }
     next(err);

@@ -5,7 +5,7 @@ out
 .DS_Store
 next-env.d.ts
 
-# The Round (apps/the-round) — self-contained sibling app, its own DB/uploads/env
-apps/the-round/data/
-apps/the-round/uploads/
-apps/the-round/.env
+# K9 (apps/k9) — self-contained sibling app, its own DB/uploads/env
+apps/k9/data/
+apps/k9/uploads/
+apps/k9/.env

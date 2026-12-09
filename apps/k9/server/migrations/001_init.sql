@@ -1,4 +1,4 @@
--- The Round — initial schema.
+-- K9 — initial schema.
 -- No hard deletes anywhere: dogs are archived (archived=1), never removed,
 -- so keysafe codes and history are never silently lost.
 

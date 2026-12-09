@@ -1,4 +1,4 @@
--- The Round — app-wide settings (key → JSON value).
+-- K9 — app-wide settings (key → JSON value).
 -- Re-run on every boot, so everything here must be idempotent.
 --   base, daycare   { address, postcode, lat, lng, source, placeId, geocodedAt }
 --   departures      { collection: "HH:MM", dropoff: "HH:MM" }

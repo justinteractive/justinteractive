@@ -1,5 +1,5 @@
 {
-  "name": "the-round",
+  "name": "k9",
   "version": "1.0.0",
   "private": true,
   "description": "Mobile-first dog-run scheduler — self-contained Express + SQLite app.",

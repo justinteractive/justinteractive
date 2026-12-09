@@ -1,4 +1,4 @@
--- The Round — calendar redesign.
+-- K9 — calendar redesign.
 -- Replaces the old singleton "am"/"pm" route concept with freeform, titled
 -- "runs" placed on a calendar date (e.g. "Justin + Nigel AM"). Any number
 -- of runs can exist per day. Runs are ordinary calendar events — unlike

@@ -1518,7 +1518,7 @@
 
   function loadGoogleMaps(key) {
     return new Promise((resolve, reject) => {
-      const callback = "__theRoundMapsReady";
+      const callback = "__k9MapsReady";
       window[callback] = resolve;
       // Google calls this when the key is rejected (e.g. wrong website).
       window.gm_authFailure = () => {

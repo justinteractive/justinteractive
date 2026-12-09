@@ -36,7 +36,7 @@ function googleAvailable() {
 function pauseGoogle(err) {
   googlePausedUntil = Date.now() + GOOGLE_PAUSE_MS;
   googlePauseReason = err;
-  console.warn("[the-round] Google lookups paused for 10 minutes:", err.message);
+  console.warn("[k9] Google lookups paused for 10 minutes:", err.message);
 }
 
 function normalizePostcode(postcode) {
@@ -183,7 +183,7 @@ async function safeLocate(address, postcode) {
   try {
     return await locate(address, postcode);
   } catch (err) {
-    console.warn("[the-round] Location lookup failed:", err.message);
+    console.warn("[k9] Location lookup failed:", err.message);
     return undefined;
   }
 }
@@ -249,7 +249,7 @@ async function locateDogs(db) {
     } catch (err) {
       // Service down / key problem: leave the row as it is and retry next time.
       failures += 1;
-      if (failures === 1) console.warn("[the-round] Location lookup failed:", err.message);
+      if (failures === 1) console.warn("[k9] Location lookup failed:", err.message);
       if (failures >= 3) break; // don't hammer a failing service
     }
   }

@@ -2,9 +2,9 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "the-round",
+      "name": "k9",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "apps/the-round", "start"],
+      "runtimeArgs": ["--prefix", "apps/k9", "start"],
       "port": 4100
     }
   ]

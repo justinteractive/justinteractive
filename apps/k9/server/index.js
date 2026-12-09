@@ -1,4 +1,8 @@
-require("dotenv").config();
+// Settings: .env next to the app, or the file named by ENV_FILE (on the
+// server it lives outside the deployed folder so deploys never touch it).
+require("dotenv").config({
+  path: process.env.ENV_FILE || require("path").join(__dirname, "..", ".env"),
+});
 
 const path = require("path");
 const crypto = require("crypto");
@@ -23,9 +27,9 @@ const PUBLIC_DIR = path.join(__dirname, "..", "public");
 // redeploying/restarting never duplicates or wipes real data.
 const seedResult = seedIfEmpty(db);
 if (seedResult.seeded) {
-  console.log(`[the-round] Seeded ${seedResult.count} dogs.`);
+  console.log(`[k9] Seeded ${seedResult.count} dogs.`);
 } else {
-  console.log(`[the-round] dogs table already has ${seedResult.count} row(s), skipping seed.`);
+  console.log(`[k9] dogs table already has ${seedResult.count} row(s), skipping seed.`);
 }
 
 // Map locations (see geocode.js): fill in dogs never looked up, and refresh
@@ -37,14 +41,14 @@ async function refreshLocations() {
     const { attempted, located, failed } = await locateDogs(db);
     if (attempted) {
       console.log(
-        `[the-round] Located ${located} of ${attempted} dog(s)` +
+        `[k9] Located ${located} of ${attempted} dog(s)` +
           `${googleEnabled() ? " (Google, postcode fallback)" : " by postcode"}` +
           `${failed ? `, ${failed} failed` : ""}.`
       );
     }
     await settingsRouter.locateSettingsPlaces();
   } catch (err) {
-    console.warn("[the-round] Location refresh skipped:", err.message);
+    console.warn("[k9] Location refresh skipped:", err.message);
   }
 }
 refreshLocations();
@@ -64,7 +68,7 @@ const AUTH_PASS = process.env.BASIC_AUTH_PASS || "changeme";
 
 if (process.env.NODE_ENV === "production" && (AUTH_USER === "changeme" || AUTH_PASS === "changeme")) {
   console.warn(
-    "[the-round] WARNING: running in production with default Basic Auth credentials. " +
+    "[k9] WARNING: running in production with default Basic Auth credentials. " +
       "Set BASIC_AUTH_USER / BASIC_AUTH_PASS in .env before exposing this publicly."
   );
 }
@@ -100,7 +104,7 @@ function basicAuth(req, res, next) {
     }
   }
 
-  res.set("WWW-Authenticate", 'Basic realm="The Round"');
+  res.set("WWW-Authenticate", 'Basic realm="K9"');
   return res.status(401).send("Authentication required.");
 }
 
@@ -114,7 +118,7 @@ app.use((req, res, next) => {
   const start = Date.now();
   res.on("finish", () => {
     console.log(
-      `[the-round] ${req.method} ${req.path} ${res.statusCode} ${Date.now() - start}ms`
+      `[k9] ${req.method} ${req.path} ${res.statusCode} ${Date.now() - start}ms`
     );
   });
   next();
@@ -123,7 +127,7 @@ app.use((req, res, next) => {
 app.use(express.json());
 
 // Static assets — served relative so the app works unchanged whether it's
-// mounted at the root (local dev) or behind Apache's ProxyPass /the-round/
+// mounted at the root (local dev) or behind the web server's proxy at /k9/
 // (production): index.html/app.js/styles.css use relative (no leading "/")
 // references, and app.js's fetch() calls use relative "api/..." paths.
 app.use(express.static(PUBLIC_DIR));
@@ -151,10 +155,10 @@ app.use("/api", (_req, res) => {
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, _req, res, _next) => {
-  console.error("[the-round] Unhandled error:", err.message);
+  console.error("[k9] Unhandled error:", err.message);
   res.status(500).json({ error: "Internal server error" });
 });
 
 app.listen(PORT, () => {
-  console.log(`[the-round] Listening on http://localhost:${PORT}`);
+  console.log(`[k9] Listening on http://localhost:${PORT}`);
 });

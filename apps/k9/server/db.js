@@ -12,7 +12,7 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-const DB_PATH = path.join(DATA_DIR, "theround.sqlite");
+const DB_PATH = path.join(DATA_DIR, "k9.sqlite");
 
 const db = new Database(DB_PATH);
 db.pragma("journal_mode = WAL");
